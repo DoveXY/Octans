@@ -47,7 +47,6 @@ Type: files; Name: "{autoprograms}\Octans\Octans 添加设备向导.lnk"
 [Files]
 Source: "..\build\Octans.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\build\octans-cli.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\build\fonts\AnthropicSerifWebText.ttf"; DestDir: "{app}\fonts"; Flags: ignoreversion skipifsourcedoesntexist
 
 [Icons]
 Name: "{autoprograms}\Octans\Octans"; Filename: "{app}\Octans.exe"

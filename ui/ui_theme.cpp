@@ -33,7 +33,6 @@ ThemePalette GetThemePalette(bool is_dark) {
         p.card_bg              = MakeColor(1.0f, 1.0f, 1.0f, 0.075f);
         p.card_bg_hover        = MakeColor(1.0f, 1.0f, 1.0f, 0.130f);
         p.card_border          = MakeColor(1.0f, 1.0f, 1.0f, 0.090f);
-        p.card_border_pinned   = HexColor(0x30D158, 0.56f);
 
         p.btn_hover_bg         = MakeColor(1.0f, 1.0f, 1.0f, 0.12f);
         p.btn_icon             = HexColor(0xEBEBF5, 0.74f);
@@ -69,7 +68,6 @@ ThemePalette GetThemePalette(bool is_dark) {
         p.card_bg              = MakeColor(1.0f, 1.0f, 1.0f, 0.86f);
         p.card_bg_hover        = MakeColor(1.0f, 1.0f, 1.0f, 0.98f);
         p.card_border          = MakeColor(0.0f, 0.0f, 0.0f, 0.055f);
-        p.card_border_pinned   = HexColor(0x34C759, 0.58f);
 
         p.btn_hover_bg         = MakeColor(0.0f, 0.0f, 0.0f, 0.06f);
         p.btn_icon             = HexColor(0x3C3C43, 0.72f);
@@ -105,29 +103,23 @@ bool IsDeviceMuted(const octans_device_view_t &dev) {
            dev.power_state == OCTANS_PWR_OFFLINE;
 }
 
-D2D1_COLOR_F GetDeviceAccentColor(const octans_device_view_t &dev, const ThemePalette &pal, TrayStyle style) {
-    /* Unified semantic thresholds across ALL 3 styles (Octans / Nebula / Pulsar):
-     *   <= 10%     : Red    (#FF3B30 / #FF453A, liquid #FF5C6C)
-     *   11% .. 40% : Orange (#FF9500 / #FF9F0A, liquid #FFC233)
-     *   > 40%      : Green  (#34C759 / #30D158, liquid #34DE89)
-     *   Charging   : Sky Blue (#38BDF8) in Octans liquid kit, Green in Nebula / Pulsar
-     *   Full       : Green */
+D2D1_COLOR_F GetDeviceAccentColor(const octans_device_view_t &dev, const ThemePalette &pal) {
     if (IsDeviceMuted(dev) || dev.battery_percent < 0) {
         return pal.ring_muted;
     }
     if (dev.power_state == OCTANS_PWR_CHARGING) {
-        return (style == TRAY_STYLE_OCTANS) ? HexColor(0x38BDF8, 1.0f) : pal.ring_charging;
+        return HexColor(0x38BDF8, 1.0f);
     }
     if (dev.power_state == OCTANS_PWR_FULL) {
-        return (style == TRAY_STYLE_OCTANS) ? HexColor(0x34DE89, 1.0f) : pal.ring_normal;
+        return HexColor(0x34DE89, 1.0f);
     }
     if (dev.is_low_battery || dev.battery_percent <= 10) {
-        return (style == TRAY_STYLE_OCTANS) ? HexColor(0xFF5C6C, 1.0f) : pal.ring_low;
+        return HexColor(0xFF5C6C, 1.0f);
     }
     if (dev.battery_percent <= 40) {
-        return (style == TRAY_STYLE_OCTANS) ? HexColor(0xFF9824, 1.0f) : pal.ring_mid;
+        return HexColor(0xFF9824, 1.0f);
     }
-    return (style == TRAY_STYLE_OCTANS) ? HexColor(0x34DE89, 1.0f) : pal.ring_normal;
+    return HexColor(0x34DE89, 1.0f);
 }
 
 LiquidGradientColors GetDeviceLiquidColors(const octans_device_view_t &dev, const ThemePalette &pal) {

@@ -9,15 +9,13 @@ namespace octans_ui {
 
 static constexpr UINT_PTR TIMER_MENU_ANIM = 1;
 
-static constexpr int kKindChoiceCount = 7;
+static constexpr int kKindChoiceCount = 5;
 static constexpr octans_device_kind_t kKindChoices[kKindChoiceCount] = {
     OCTANS_DEV_MOUSE,
     OCTANS_DEV_KEYBOARD,
     OCTANS_DEV_HEADSET,
     OCTANS_DEV_EARBUDS,
     OCTANS_DEV_GAMEPAD,
-    OCTANS_DEV_STYLUS,
-    OCTANS_DEV_SPEAKER
 };
 
 static const wchar_t *DescribeKindLabel(octans_device_kind_t k) {
@@ -27,14 +25,13 @@ static const wchar_t *DescribeKindLabel(octans_device_kind_t k) {
         case OCTANS_DEV_HEADSET:  return L"\u5934\u6234\u8033\u673a";
         case OCTANS_DEV_EARBUDS:  return L"\u5165\u8033\u8033\u673a";
         case OCTANS_DEV_GAMEPAD:  return L"\u6e38\u620f\u624b\u67c4";
-        case OCTANS_DEV_STYLUS:   return L"\u89e6\u63a7\u7b14";
-        case OCTANS_DEV_SPEAKER:  return L"\u97f3\u7bb1";
         default:                  return L"\u81ea\u52a8";
     }
 }
 
 enum HitZone : int {
     HIT_NONE = 0,
+    HIT_REFRESH,
     HIT_SCAN_DEVICES,
     HIT_RENAME_DEVICE,
     HIT_ALERT_TOGGLE,
@@ -46,22 +43,12 @@ enum HitZone : int {
     HIT_KIND_2,
     HIT_KIND_3,
     HIT_KIND_4,
-    HIT_KIND_5,
-    HIT_KIND_6,
-    HIT_STYLE_RESET,
-    HIT_SEG_OCTANS,
-    HIT_SEG_NEBULA,
-    HIT_SEG_PULSAR,
-    HIT_SCALE_RESET,
-    HIT_SLIDER,
     HIT_DELETE_DEVICE,
     HIT_AUTOSTART,
-    HIT_AUTO_UPDATE,
     HIT_DEMO_DRAIN,
     HIT_DEMO_CHARGE,
     HIT_DEMO_THEME,
     HIT_DEMO_COUNT,
-    HIT_ABOUT,
     HIT_QUIT
 };
 
@@ -78,8 +65,6 @@ struct MenuState {
     bool has_rename = false;
     bool has_alert = false;
     bool has_kind_picker = false;
-    bool has_style_size = false;
-    bool style_size_per_device = false;
     bool has_delete_device = false;
     bool has_app_footer = false;
     bool has_demo = false;
@@ -88,10 +73,9 @@ struct MenuState {
     bool ready_for_dismiss = false;
     bool done = false;
     bool dismissed_by_outside = false;
-    bool dragging_slider = false;
     bool mouse_tracked = false;
     int hover_zone = HIT_NONE;
-    int pending_post_action = 0; /* 2=quit, 3=full_scan, 4=delete, 5=about */
+    int pending_post_action = 0; /* 1=rename, 2=quit, 3=full_scan, 4=delete, 5=refresh */
 
     /* Inline device rename editor state */
     bool is_editing_name = false;
@@ -101,20 +85,17 @@ struct MenuState {
     HFONT edit_font = nullptr;
     HBRUSH edit_brush = nullptr;
 
-    /* Smooth animations (3-way segmented pill slide + autostart/update/alert pill switches) */
+    /* Smooth animations (autostart/alert pill switches) */
     bool anim_active = false;
     LARGE_INTEGER qpc_freq = {};
     LARGE_INTEGER qpc_last = {};
-    float seg_pos = 0.0f;         /* 0.0 = Octans, 1.0 = Nebula, 2.0 = Pulsar */
-    float seg_target = 0.0f;
     float auto_pos = 0.0f;        /* 0.0 = Off, 1.0 = On */
     float auto_target = 0.0f;
-    float upd_pos = 0.0f;         /* 0.0 = Off, 1.0 = On */
-    float upd_target = 0.0f;
     float alert_pos = 0.0f;       /* 0.0 = Off, 1.0 = On */
     float alert_target = 0.0f;
 
     /* Layout rects (DIPs) */
+    D2D1_RECT_F rc_refresh = {};
     D2D1_RECT_F rc_scan_devices = {};
     float rename_label_y = 0.0f;
     D2D1_RECT_F rc_rename_name = {};
@@ -130,25 +111,14 @@ struct MenuState {
     float kind_label_y = 0.0f;
     D2D1_RECT_F rc_kind_reset = {};
     D2D1_RECT_F rc_kind[kKindChoiceCount] = {};
-    float div_style_y = 0.0f;
-    float style_label_y = 0.0f;
-    D2D1_RECT_F rc_style_reset = {};
-    D2D1_RECT_F rc_seg_wrap = {};
-    D2D1_RECT_F rc_seg[3] = {};
-    D2D1_RECT_F rc_scale_reset = {};
-    D2D1_RECT_F rc_slider_hit = {};
-    D2D1_RECT_F rc_slider_track = {};
-    float slider_label_y = 0.0f;
     float div_dev_del_y = 0.0f;
     D2D1_RECT_F rc_delete = {};
     float div_footer_y = 0.0f;
     D2D1_RECT_F rc_autostart = {};
-    D2D1_RECT_F rc_auto_update = {};
     float div3_y = 0.0f;
     float demo_label_y = 0.0f;
     D2D1_RECT_F rc_demo[4] = {};
     float div4_y = 0.0f;
-    D2D1_RECT_F rc_about = {};
     D2D1_RECT_F rc_quit = {};
 
     ComPtr<ID2D1Factory> d2d_factory;
@@ -158,7 +128,7 @@ struct MenuState {
     ComPtr<IDWriteTextFormat> fmt_item;
     ComPtr<IDWriteTextFormat> fmt_dev_name;
     ComPtr<IDWriteTextFormat> fmt_small;
-    ComPtr<IDWriteTextFormat> fmt_seg;
+    ComPtr<IDWriteTextFormat> fmt_button;
     ComPtr<IDWriteTextFormat> fmt_right;
 };
 
@@ -220,8 +190,8 @@ static void BeginInlineRename(MenuState &m) {
     m.edit_font = CreateFontW(
         -sc(12.5f), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
         DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-        CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_ROMAN,
-        GetEditControlFontFamilyForText(cur_name)
+        CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS,
+        SystemEditFont(cur_name)
     );
 
     /* Match DirectWrite display baseline to GDI EDIT baseline (zero vertical jump) */
@@ -390,42 +360,24 @@ static void LayoutMenu(MenuState &m) {
         m.has_rename            = valid_dev;
         m.has_alert             = valid_dev;
         m.has_kind_picker       = valid_dev;
-        m.has_style_size        = valid_dev;
-        m.style_size_per_device = valid_dev;
         m.has_delete_device     = valid_dev;
         m.has_app_footer        = false;
         m.has_demo              = false;
     } else if (m.mode == MENU_MODE_PANEL_GENERAL) {
-        /* Top-right '...' button / panel background: global settings only (no Refresh) */
+        /* Panel settings */
         m.has_scan_devices      = (st.demo_hooks.on_action == nullptr);
         m.has_rename            = false;
         m.has_alert             = false;
         m.has_kind_picker       = false;
-        m.has_style_size        = true;
-        m.style_size_per_device = false;
         m.has_delete_device     = false;
         m.has_app_footer        = true;
         m.has_demo              = (st.demo_hooks.on_action != nullptr);
-    } else if (valid_dev) {
-        /* MENU_MODE_TRAY on a pinned device icon: per-device settings + app footer
-         * (no Refresh, no Scan Devices, no Unpin at top) */
-        m.has_scan_devices      = false;
-        m.has_rename            = true;
-        m.has_alert             = true;
-        m.has_kind_picker       = true;
-        m.has_style_size        = true;
-        m.style_size_per_device = true;
-        m.has_delete_device     = true;
-        m.has_app_footer        = true;
-        m.has_demo              = (st.demo_hooks.on_action != nullptr);
     } else {
-        /* MENU_MODE_TRAY on unpinned Octans logo: app-level actions only (no rename/style/size) */
+        /* Main tray menu */
         m.has_scan_devices      = (st.demo_hooks.on_action == nullptr);
         m.has_rename            = false;
         m.has_alert             = false;
         m.has_kind_picker       = false;
-        m.has_style_size        = false;
-        m.style_size_per_device = false;
         m.has_delete_device     = false;
         m.has_app_footer        = true;
         m.has_demo              = (st.demo_hooks.on_action != nullptr);
@@ -436,6 +388,11 @@ static void LayoutMenu(MenuState &m) {
     float y = 8.0f;
     float row_h = 32.0f;
     bool has_content_above = false;
+    if (m.mode == MENU_MODE_PANEL_GENERAL) {
+        m.rc_refresh = MakeRect(pad, y, w - pad, y + row_h);
+        y += row_h + 2.0f;
+        has_content_above = true;
+    }
 
     if (m.has_scan_devices) {
         m.rc_scan_devices = MakeRect(pad, y, w - pad, y + row_h);
@@ -516,59 +473,6 @@ static void LayoutMenu(MenuState &m) {
         for (int i = 0; i < kKindChoiceCount; ++i) m.rc_kind[i] = {};
     }
 
-    if (m.has_style_size) {
-        if (has_content_above) {
-            y += 4.0f;
-            m.div_style_y = y;
-            y += 8.0f;
-        } else {
-            m.div_style_y = 0.0f;
-        }
-
-        /* Display Style Section Header + 3-Way Cosmic Segmented Control (Octans | Nebula | Pulsar) */
-        m.style_label_y = y;
-        m.rc_style_reset = m.style_size_per_device
-            ? MakeRect(w - 64.0f, y, w - 8.0f, y + 18.0f)
-            : MakeRect(0.0f, 0.0f, 0.0f, 0.0f);
-        y += 19.0f;
-        float seg_h = 30.0f;
-        m.rc_seg_wrap = MakeRect(pad + 4.0f, y, w - pad - 4.0f, y + seg_h);
-        float inner_l = m.rc_seg_wrap.left + 2.5f;
-        float inner_r = m.rc_seg_wrap.right - 2.5f;
-        float seg_w = (inner_r - inner_l) / 3.0f;
-        for (int i = 0; i < 3; ++i) {
-            m.rc_seg[i] = MakeRect(
-                inner_l + seg_w * static_cast<float>(i),
-                m.rc_seg_wrap.top + 2.5f,
-                inner_l + seg_w * static_cast<float>(i + 1),
-                m.rc_seg_wrap.bottom - 2.5f
-            );
-        }
-        y += seg_h + 11.0f;
-
-        /* Live Tray Size Slider Section */
-        m.slider_label_y = y;
-        m.rc_scale_reset = m.style_size_per_device
-            ? MakeRect(86.0f, y, 142.0f, y + 18.0f)
-            : MakeRect(0.0f, 0.0f, 0.0f, 0.0f);
-        y += 18.0f;
-        m.rc_slider_hit = MakeRect(pad + 4.0f, y, w - pad - 4.0f, y + 26.0f);
-        float trk_y = y + 11.0f;
-        m.rc_slider_track = MakeRect(pad + 12.0f, trk_y - 2.2f, w - pad - 12.0f, trk_y + 2.2f);
-        y += 28.0f;
-        has_content_above = true;
-    } else {
-        m.div_style_y = 0.0f;
-        m.style_label_y = 0.0f;
-        m.rc_style_reset = {};
-        m.rc_seg_wrap = {};
-        for (int i = 0; i < 3; ++i) m.rc_seg[i] = {};
-        m.slider_label_y = 0.0f;
-        m.rc_scale_reset = {};
-        m.rc_slider_hit = {};
-        m.rc_slider_track = {};
-    }
-
     if (m.has_delete_device) {
         if (has_content_above) {
             y += 3.0f;
@@ -588,11 +492,9 @@ static void LayoutMenu(MenuState &m) {
     if (!m.has_app_footer) {
         m.div_footer_y = 0.0f;
         m.rc_autostart = {};
-        m.rc_auto_update = {};
         m.div3_y = 0.0f;
         for (int i = 0; i < 4; ++i) m.rc_demo[i] = {};
         m.div4_y = 0.0f;
-        m.rc_about = {};
         m.rc_quit = {};
         m.logical_h = y + 6.0f;
         return;
@@ -606,10 +508,8 @@ static void LayoutMenu(MenuState &m) {
         m.div_footer_y = 0.0f;
     }
 
-    /* Autostart & Auto-Check Updates switch rows */
+    /* Autostart switch rows */
     m.rc_autostart = MakeRect(pad, y, w - pad, y + row_h);
-    y += row_h + 2.0f;
-    m.rc_auto_update = MakeRect(pad, y, w - pad, y + row_h);
     y += row_h + 2.0f;
 
     if (m.has_demo) {
@@ -638,9 +538,6 @@ static void LayoutMenu(MenuState &m) {
     y += 4.0f;
     m.div4_y = y;
     y += 7.0f;
-
-    m.rc_about = MakeRect(pad, y, w - pad, y + row_h);
-    y += row_h + 2.0f;
 
     m.rc_quit = MakeRect(pad, y, w - pad, y + row_h);
     y += row_h + 8.0f;
@@ -677,7 +574,7 @@ static bool EnsureMenuResources(MenuState &m) {
         mk(m.fmt_item,     DWRITE_FONT_WEIGHT_REGULAR,   12.5f, DWRITE_TEXT_ALIGNMENT_LEADING);
         mk(m.fmt_dev_name, DWRITE_FONT_WEIGHT_SEMI_BOLD, 12.5f, DWRITE_TEXT_ALIGNMENT_LEADING);
         mk(m.fmt_small,    DWRITE_FONT_WEIGHT_MEDIUM,    11.0f, DWRITE_TEXT_ALIGNMENT_LEADING);
-        mk(m.fmt_seg,      DWRITE_FONT_WEIGHT_SEMI_BOLD, 11.2f, DWRITE_TEXT_ALIGNMENT_CENTER);
+        mk(m.fmt_button,      DWRITE_FONT_WEIGHT_SEMI_BOLD, 11.2f, DWRITE_TEXT_ALIGNMENT_CENTER);
         mk(m.fmt_right,    DWRITE_FONT_WEIGHT_SEMI_BOLD, 11.0f, DWRITE_TEXT_ALIGNMENT_TRAILING);
         if (m.fmt_dev_name) {
             m.fmt_dev_name->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
@@ -700,15 +597,6 @@ static bool EnsureMenuResources(MenuState &m) {
         }
     }
     return m.rt.Get() != nullptr;
-}
-
-static const wchar_t *DescribeScaleLabel(float s) {
-    if (s < 0.15f) return L"\u5c0f\u5de7";
-    if (s < 0.38f) return L"\u7d27\u51d1";
-    if (s < 0.63f) return L"\u6807\u51c6";
-    if (s < 0.90f) return L"\u5927\u53f7";
-    if (s < 1.25f) return L"\u8d85\u5927";
-    return L"\u6781\u5927";
 }
 
 static void RenderMenuToDC(MenuState &m, HDC target_dc) {
@@ -768,7 +656,16 @@ static void RenderMenuToDC(MenuState &m, HDC target_dc) {
                 rt->DrawLine(MakePt(14.0f, dy), MakePt(m.logical_w - 14.0f, dy), b.Get(), 1.0f);
             };
 
-            /* 1. Scan Devices row (global / unpinned tray) */
+            if (m.mode == MENU_MODE_PANEL_GENERAL) {
+                const auto &r = m.rc_refresh;
+                draw_row_bg(r, HIT_REFRESH);
+                b->SetColor(pal.text_secondary);
+                DrawRefreshIcon(m.d2d_factory.Get(), rt, b.Get(), m.round_stroke.Get(),
+                                r.left + 16.0f, (r.top + r.bottom) * 0.5f, 5.6f, 0.0f);
+                b->SetColor(pal.text_primary);
+                rt->DrawText(L"\u5237\u65b0\u7535\u91cf", 4, m.fmt_item.Get(),
+                             MakeRect(r.left + 32.0f, r.top, r.right - 8.0f, r.bottom), b.Get());
+            }
             if (m.has_scan_devices) {
                 draw_row_bg(m.rc_scan_devices, HIT_SCAN_DEVICES);
                 float pcx = m.rc_scan_devices.left + 16.0f;
@@ -831,14 +728,14 @@ static void RenderMenuToDC(MenuState &m, HDC target_dc) {
                         : accent);
                     rt->FillRoundedRectangle(MakeRoundedRect(m.rc_rename_btn, 6.5f, 6.5f), b.Get());
                     b->SetColor(HexColor(0xFFFFFF, 1.0f));
-                    rt->DrawText(L"\u786e\u8ba4", 2, m.fmt_seg.Get(), m.rc_rename_btn, b.Get());
+                    rt->DrawText(L"\u786e\u8ba4", 2, m.fmt_button.Get(), m.rc_rename_btn, b.Get());
                 } else {
                     b->SetColor(r_hov
                         ? MakeColor(accent.r, accent.g, accent.b, dk ? 0.22f : 0.15f)
                         : (dk ? MakeColor(1, 1, 1, 0.08f) : MakeColor(0, 0, 0, 0.055f)));
                     rt->FillRoundedRectangle(MakeRoundedRect(m.rc_rename_btn, 6.5f, 6.5f), b.Get());
                     b->SetColor(r_hov ? accent : pal.text_primary);
-                    rt->DrawText(L"\u91cd\u547d\u540d", 3, m.fmt_seg.Get(), m.rc_rename_btn, b.Get());
+                    rt->DrawText(L"\u91cd\u547d\u540d", 3, m.fmt_button.Get(), m.rc_rename_btn, b.Get());
                 }
 
                 if (m.div_rename_y > 0.0f) {
@@ -882,16 +779,16 @@ static void RenderMenuToDC(MenuState &m, HDC target_dc) {
                 minus_col.a *= step_alpha;
                 plus_col.a  *= step_alpha;
                 b->SetColor(minus_col);
-                rt->DrawText(L"\u2212", 1, m.fmt_seg.Get(), m.rc_alert_minus, b.Get());
+                rt->DrawText(L"\u2212", 1, m.fmt_button.Get(), m.rc_alert_minus, b.Get());
                 b->SetColor(plus_col);
-                rt->DrawText(L"+", 1, m.fmt_seg.Get(), m.rc_alert_plus, b.Get());
+                rt->DrawText(L"+", 1, m.fmt_button.Get(), m.rc_alert_plus, b.Get());
 
                 wchar_t tbuf[12] = {};
                 _snwprintf(tbuf, 11, L"%d%%", alert_thr);
                 D2D1_COLOR_F pct_col = alert_en ? pal.text_primary : pal.text_muted;
                 pct_col.a *= step_alpha;
                 b->SetColor(pct_col);
-                rt->DrawText(tbuf, static_cast<UINT32>(wcslen(tbuf)), m.fmt_seg.Get(),
+                rt->DrawText(tbuf, static_cast<UINT32>(wcslen(tbuf)), m.fmt_button.Get(),
                              MakeRect(m.rc_alert_step.left + 16.0f, m.rc_alert_step.top, m.rc_alert_step.right - 16.0f, m.rc_alert_step.bottom),
                              b.Get());
 
@@ -911,7 +808,7 @@ static void RenderMenuToDC(MenuState &m, HDC target_dc) {
                              MakeRect(14.0f, m.kind_label_y, m.logical_w - 72.0f, m.kind_label_y + 18.0f), b.Get());
 
                 int hov_ki = -1;
-                if (m.hover_zone >= HIT_KIND_0 && m.hover_zone <= HIT_KIND_6) {
+                if (m.hover_zone >= HIT_KIND_0 && m.hover_zone <= HIT_KIND_4) {
                     hov_ki = m.hover_zone - HIT_KIND_0;
                 }
                 if (hov_ki >= 0) {
@@ -926,7 +823,7 @@ static void RenderMenuToDC(MenuState &m, HDC target_dc) {
                         rt->FillRoundedRectangle(MakeRoundedRect(m.rc_kind_reset, 5.0f, 5.0f), b.Get());
                     }
                     b->SetColor(accent);
-                    rt->DrawText(L"\u6062\u590d\u9ed8\u8ba4", 4, m.fmt_seg.Get(), m.rc_kind_reset, b.Get());
+                    rt->DrawText(L"\u6062\u590d\u9ed8\u8ba4", 4, m.fmt_button.Get(), m.rc_kind_reset, b.Get());
                 } else {
                     const wchar_t *klbl = DescribeKindLabel(dev.kind);
                     b->SetColor(pal.text_muted);
@@ -957,127 +854,6 @@ static void RenderMenuToDC(MenuState &m, HDC target_dc) {
                 }
             }
 
-            /* 4. Display Style & Tray Icon Size (either per-device or global) */
-            if (m.has_style_size) {
-                if (m.div_style_y > 0.0f) {
-                    draw_div(m.div_style_y);
-                }
-
-                const char *target_id = (m.style_size_per_device && m.device_index >= 0 &&
-                                         static_cast<size_t>(m.device_index) < st.device_count)
-                    ? st.devices[m.device_index].id
-                    : nullptr;
-                bool style_ov = target_id ? HasDeviceStyleOverride(st, target_id) : false;
-                bool scale_ov = target_id ? HasDeviceScaleOverride(st, target_id) : false;
-                float cur_scale = target_id ? GetEffectiveDeviceScale(st, target_id) : st.tray_scale;
-
-                /* Display Style Header */
-                b->SetColor(pal.text_secondary);
-                const wchar_t *style_hdr = m.style_size_per_device
-                    ? L"\u663e\u793a\u6837\u5f0f"
-                    : L"\u663e\u793a\u6837\u5f0f\uff08\u5168\u5c40\uff09";
-                rt->DrawText(style_hdr, static_cast<UINT32>(wcslen(style_hdr)), m.fmt_small.Get(),
-                             MakeRect(14.0f, m.style_label_y, m.logical_w - 72.0f, m.style_label_y + 18.0f), b.Get());
-
-                if (m.style_size_per_device) {
-                    if (style_ov) {
-                        bool rst_hov = (m.hover_zone == HIT_STYLE_RESET);
-                        if (rst_hov) {
-                            b->SetColor(MakeColor(accent.r, accent.g, accent.b, dk ? 0.16f : 0.12f));
-                            rt->FillRoundedRectangle(MakeRoundedRect(m.rc_style_reset, 5.0f, 5.0f), b.Get());
-                        }
-                        b->SetColor(accent);
-                        rt->DrawText(L"\u6062\u590d\u5168\u5c40", 4, m.fmt_seg.Get(), m.rc_style_reset, b.Get());
-                    } else {
-                        b->SetColor(pal.text_muted);
-                        rt->DrawText(L"\u8ddf\u968f\u5168\u5c40", 4, m.fmt_right.Get(),
-                                     MakeRect(m.logical_w - 82.0f, m.style_label_y, m.logical_w - 14.0f, m.style_label_y + 18.0f), b.Get());
-                    }
-                }
-
-                b->SetColor(dk ? MakeColor(1, 1, 1, 0.08f) : MakeColor(0, 0, 0, 0.06f));
-                rt->FillRoundedRectangle(MakeRoundedRect(m.rc_seg_wrap, 9.0f, 9.0f), b.Get());
-
-                float sp = ClampF(m.seg_pos, 0.0f, 2.0f);
-                float seg_w = m.rc_seg[0].right - m.rc_seg[0].left;
-                float pill_l = m.rc_seg[0].left + sp * seg_w;
-                D2D1_RECT_F pill_rc = MakeRect(pill_l, m.rc_seg[0].top, pill_l + seg_w, m.rc_seg[0].bottom);
-
-                b->SetColor(MakeColor(0, 0, 0, dk ? 0.28f : 0.07f));
-                rt->FillRoundedRectangle(
-                    MakeRoundedRect(MakeRect(pill_rc.left, pill_rc.top + 0.8f, pill_rc.right, pill_rc.bottom + 0.8f), 7.0f, 7.0f),
-                    b.Get()
-                );
-                b->SetColor(dk ? HexColor(0x3A3A40, 1.0f) : HexColor(0xFFFFFF, 1.0f));
-                rt->FillRoundedRectangle(MakeRoundedRect(pill_rc, 7.0f, 7.0f), b.Get());
-                b->SetColor(dk ? MakeColor(1, 1, 1, 0.12f) : MakeColor(0, 0, 0, 0.07f));
-                rt->DrawRoundedRectangle(MakeRoundedRect(pill_rc, 7.0f, 7.0f), b.Get(), 0.8f);
-
-                static const wchar_t *kStyleNames[3] = { L"Octans", L"Nebula", L"Pulsar" };
-                for (int i = 0; i < 3; ++i) {
-                    float dist = fabsf(sp - static_cast<float>(i));
-                    float active_w = ClampF(1.0f - dist, 0.0f, 1.0f);
-                    b->SetColor(LerpColor(pal.text_secondary, pal.text_primary, active_w));
-                    rt->DrawText(kStyleNames[i], static_cast<UINT32>(wcslen(kStyleNames[i])), m.fmt_seg.Get(), m.rc_seg[i], b.Get());
-                }
-
-                /* Live Continuous Tray Size Slider (0%..150%, 50% = Default tick) */
-                b->SetColor(pal.text_secondary);
-                const wchar_t *size_hdr = m.style_size_per_device
-                    ? L"\u6258\u76d8\u56fe\u6807\u5927\u5c0f"
-                    : L"\u6258\u76d8\u56fe\u6807\u5927\u5c0f\uff08\u5168\u5c40\uff09";
-                float size_hdr_r = m.style_size_per_device ? 84.0f : (m.logical_w - 86.0f);
-                rt->DrawText(size_hdr, static_cast<UINT32>(wcslen(size_hdr)), m.fmt_small.Get(),
-                             MakeRect(14.0f, m.slider_label_y, size_hdr_r, m.slider_label_y + 18.0f), b.Get());
-
-                if (m.style_size_per_device && scale_ov) {
-                    bool rst_hov = (m.hover_zone == HIT_SCALE_RESET);
-                    if (rst_hov) {
-                        b->SetColor(MakeColor(accent.r, accent.g, accent.b, dk ? 0.16f : 0.12f));
-                        rt->FillRoundedRectangle(MakeRoundedRect(m.rc_scale_reset, 5.0f, 5.0f), b.Get());
-                    }
-                    b->SetColor(accent);
-                    rt->DrawText(L"\u6062\u590d\u5168\u5c40", 4, m.fmt_seg.Get(), m.rc_scale_reset, b.Get());
-                }
-
-                wchar_t sbuf[32] = {};
-                int pct_lbl = static_cast<int>(roundf(ClampF(cur_scale, 0.0f, kMaxTrayScale) * 100.0f));
-                _snwprintf(sbuf, 31, L"%ls \u00b7 %d%%", DescribeScaleLabel(cur_scale), pct_lbl);
-                b->SetColor(accent);
-                rt->DrawText(sbuf, static_cast<UINT32>(wcslen(sbuf)), m.fmt_right.Get(),
-                             MakeRect(m.logical_w - 102.0f, m.slider_label_y, m.logical_w - 14.0f, m.slider_label_y + 18.0f), b.Get());
-
-                float tl = m.rc_slider_track.left;
-                float tr = m.rc_slider_track.right;
-                float ty = (m.rc_slider_track.top + m.rc_slider_track.bottom) * 0.5f;
-                float norm_s = ClampF(cur_scale / kMaxTrayScale, 0.0f, 1.0f);
-                float thumb_x = LerpF(tl, tr, norm_s);
-
-                b->SetColor(dk ? MakeColor(1, 1, 1, 0.14f) : MakeColor(0, 0, 0, 0.11f));
-                rt->FillRoundedRectangle(MakeRoundedRect(m.rc_slider_track, 2.2f, 2.2f), b.Get());
-
-                D2D1_RECT_F fill_rc = MakeRect(tl, m.rc_slider_track.top, thumb_x, m.rc_slider_track.bottom);
-                if (fill_rc.right > fill_rc.left + 1.0f) {
-                    b->SetColor(accent);
-                    rt->FillRoundedRectangle(MakeRoundedRect(fill_rc, 2.2f, 2.2f), b.Get());
-                }
-
-                for (int t = 0; t <= 6; ++t) {
-                    float tx = LerpF(tl, tr, static_cast<float>(t) / 6.0f);
-                    bool is_def = (t == 2);
-                    b->SetColor(is_def ? accent : (dk ? MakeColor(1, 1, 1, 0.22f) : MakeColor(0, 0, 0, 0.18f)));
-                    rt->FillEllipse(MakeEllipse(tx, ty + 9.5f, is_def ? 1.8f : 1.2f, is_def ? 1.8f : 1.2f), b.Get());
-                }
-
-                float thumb_r = (m.dragging_slider || m.hover_zone == HIT_SLIDER) ? 7.6f : 6.8f;
-                b->SetColor(MakeColor(0, 0, 0, dk ? 0.35f : 0.16f));
-                rt->FillEllipse(MakeEllipse(thumb_x, ty + 0.8f, thumb_r + 0.8f, thumb_r + 0.8f), b.Get());
-                b->SetColor(HexColor(0xFFFFFF, 1.0f));
-                rt->FillEllipse(MakeEllipse(thumb_x, ty, thumb_r, thumb_r), b.Get());
-                b->SetColor(accent);
-                rt->DrawEllipse(MakeEllipse(thumb_x, ty, thumb_r - 0.5f, thumb_r - 0.5f), b.Get(), 1.4f);
-            }
-
             /* 5. Delete / Remove Device row (always destructive red) */
             if (m.has_delete_device) {
                 if (m.div_dev_del_y > 0.0f) {
@@ -1096,7 +872,7 @@ static void RenderMenuToDC(MenuState &m, HDC target_dc) {
                     draw_div(m.div_footer_y);
                 }
 
-                /* 6. Autostart & Auto-Check Updates with animated Apple iOS Pill Toggle Switches */
+                /* 6. Autostart with animated Apple iOS Pill Toggle Switches */
                 auto draw_toggle_row = [&](const D2D1_RECT_F &r, int zone, const wchar_t *label, float pos) {
                     draw_row_bg(r, zone);
                     b->SetColor(pal.text_primary);
@@ -1105,7 +881,6 @@ static void RenderMenuToDC(MenuState &m, HDC target_dc) {
                     draw_switch(r, pos);
                 };
                 draw_toggle_row(m.rc_autostart, HIT_AUTOSTART, L"\u5f00\u673a\u81ea\u542f\u52a8", m.auto_pos);
-                draw_toggle_row(m.rc_auto_update, HIT_AUTO_UPDATE, L"\u81ea\u52a8\u68c0\u67e5\u66f4\u65b0", m.upd_pos);
 
                 /* 7. Optional Demo Quick Chips (2x2) */
                 if (m.has_demo) {
@@ -1128,30 +903,11 @@ static void RenderMenuToDC(MenuState &m, HDC target_dc) {
                             : (dk ? MakeColor(1, 1, 1, 0.06f) : MakeColor(0, 0, 0, 0.04f)));
                         rt->FillRoundedRectangle(MakeRoundedRect(m.rc_demo[i], 7.0f, 7.0f), b.Get());
                         b->SetColor(pal.text_primary);
-                        rt->DrawText(labels[i], static_cast<UINT32>(wcslen(labels[i])), m.fmt_seg.Get(), m.rc_demo[i], b.Get());
+                        rt->DrawText(labels[i], static_cast<UINT32>(wcslen(labels[i])), m.fmt_button.Get(), m.rc_demo[i], b.Get());
                     }
                 }
 
                 draw_div(m.div4_y);
-
-                /* 8. About Octans (version, author, manual update check) */
-                draw_row_bg(m.rc_about, HIT_ABOUT);
-                {
-                    float icx = m.rc_about.left + 16.0f;
-                    float icy = (m.rc_about.top + m.rc_about.bottom) * 0.5f;
-                    b->SetColor(pal.text_secondary);
-                    rt->DrawEllipse(MakeEllipse(icx, icy, 5.4f, 5.4f), b.Get(), 1.25f);
-                    rt->FillEllipse(MakeEllipse(icx, icy - 2.3f, 0.85f, 0.85f), b.Get());
-                    rt->DrawLine(MakePt(icx, icy - 0.3f), MakePt(icx, icy + 2.9f), b.Get(), 1.35f, m.round_stroke.Get());
-                }
-                b->SetColor(pal.text_primary);
-                rt->DrawText(L"\u5173\u4e8e Octans", 9, m.fmt_item.Get(),
-                             MakeRect(m.rc_about.left + 32.0f, m.rc_about.top, m.rc_about.right - 56.0f, m.rc_about.bottom), b.Get());
-                if (st.auto_check_updates && st.update_available) {
-                    b->SetColor(accent);
-                    rt->DrawText(L"\u6709\u65b0\u7248", 3, m.fmt_right.Get(),
-                                 MakeRect(m.rc_about.right - 56.0f, m.rc_about.top, m.rc_about.right - 10.0f, m.rc_about.bottom), b.Get());
-                }
 
                 /* 9. Quit Octans */
                 draw_row_bg(m.rc_quit, HIT_QUIT, true);
@@ -1216,9 +972,7 @@ static void StepMenuAnim(MenuState &m) {
             pos = target;
         }
     };
-    step_val(m.seg_pos, m.seg_target);
     step_val(m.auto_pos, m.auto_target);
-    step_val(m.upd_pos, m.upd_target);
     step_val(m.alert_pos, m.alert_target);
 
     RepaintMenu(m);
@@ -1231,6 +985,7 @@ static int HitTestMenu(const MenuState &m, float dx, float dy) {
     const UiState &st = GetState();
     bool valid_dev = (m.device_index >= 0 && static_cast<size_t>(m.device_index) < st.device_count);
 
+    if (m.mode == MENU_MODE_PANEL_GENERAL && PtInR(m.rc_refresh, dx, dy)) return HIT_REFRESH;
     if (m.has_scan_devices && PtInR(m.rc_scan_devices, dx, dy)) return HIT_SCAN_DEVICES;
     if (m.has_rename && PtInR(m.rc_rename_btn, dx, dy)) return HIT_RENAME_DEVICE;
     if (m.has_alert && PtInR(m.rc_alert, dx, dy)) {
@@ -1251,60 +1006,18 @@ static int HitTestMenu(const MenuState &m, float dx, float dy) {
             if (PtInR(m.rc_kind[i], dx, dy)) return HIT_KIND_0 + i;
         }
     }
-    if (m.has_style_size) {
-        if (m.style_size_per_device && valid_dev) {
-            const char *did = st.devices[m.device_index].id;
-            if (HasDeviceStyleOverride(st, did) && PtInR(m.rc_style_reset, dx, dy)) return HIT_STYLE_RESET;
-            if (HasDeviceScaleOverride(st, did) && PtInR(m.rc_scale_reset, dx, dy)) return HIT_SCALE_RESET;
-        }
-        if (PtInR(m.rc_seg[0], dx, dy)) return HIT_SEG_OCTANS;
-        if (PtInR(m.rc_seg[1], dx, dy)) return HIT_SEG_NEBULA;
-        if (PtInR(m.rc_seg[2], dx, dy)) return HIT_SEG_PULSAR;
-        if (PtInR(m.rc_slider_hit, dx, dy)) return HIT_SLIDER;
-    }
     if (m.has_delete_device && PtInR(m.rc_delete, dx, dy)) return HIT_DELETE_DEVICE;
     if (m.has_app_footer) {
         if (PtInR(m.rc_autostart, dx, dy)) return HIT_AUTOSTART;
-        if (PtInR(m.rc_auto_update, dx, dy)) return HIT_AUTO_UPDATE;
         if (m.has_demo) {
             if (PtInR(m.rc_demo[0], dx, dy)) return HIT_DEMO_DRAIN;
             if (PtInR(m.rc_demo[1], dx, dy)) return HIT_DEMO_CHARGE;
             if (PtInR(m.rc_demo[2], dx, dy)) return HIT_DEMO_THEME;
             if (PtInR(m.rc_demo[3], dx, dy)) return HIT_DEMO_COUNT;
         }
-        if (PtInR(m.rc_about, dx, dy)) return HIT_ABOUT;
         if (PtInR(m.rc_quit, dx, dy)) return HIT_QUIT;
     }
     return HIT_NONE;
-}
-
-static void UpdateSliderFromX(MenuState &m, float dx) {
-    float tl = m.rc_slider_track.left;
-    float tr = m.rc_slider_track.right;
-    if (tr <= tl) return;
-    float raw = ClampF((dx - tl) / (tr - tl), 0.0f, 1.0f) * kMaxTrayScale;
-    for (int t = 0; t <= 6; ++t) {
-        float tick = static_cast<float>(t) * 0.25f;
-        if (fabsf(raw - tick) < 0.04f) {
-            raw = tick;
-            break;
-        }
-    }
-    float quant = ClampF(roundf(raw * 50.0f) / 50.0f, 0.0f, kMaxTrayScale);
-    const UiState &st = GetState();
-    if (m.style_size_per_device && m.device_index >= 0 && static_cast<size_t>(m.device_index) < st.device_count) {
-        const char *did = st.devices[m.device_index].id;
-        float cur = GetEffectiveDeviceScale(st, did);
-        if (!HasDeviceScaleOverride(st, did) || fabsf(quant - cur) >= 0.015f) {
-            ActionSetDeviceScale(did, quant);
-            RepaintMenu(m);
-        }
-    } else {
-        if (fabsf(quant - st.tray_scale) >= 0.015f) {
-            ActionSetTrayScale(quant);
-            RepaintMenu(m);
-        }
-    }
 }
 
 static LRESULT CALLBACK AppleMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -1335,7 +1048,7 @@ static LRESULT CALLBACK AppleMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                         }
                     }
                 }
-                bool interactive = (m->hover_zone != HIT_NONE || m->dragging_slider);
+                bool interactive = (m->hover_zone != HIT_NONE);
                 SetCursor(LoadCursorW(nullptr, interactive ? IDC_HAND : IDC_ARROW));
                 return TRUE;
             }
@@ -1373,10 +1086,6 @@ static LRESULT CALLBACK AppleMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 float scale = static_cast<float>(m->dpi) / 96.0f;
                 float dx = static_cast<float>(static_cast<short>(LOWORD(lp))) / scale;
                 float dy = static_cast<float>(static_cast<short>(HIWORD(lp))) / scale;
-                if (m->dragging_slider) {
-                    UpdateSliderFromX(*m, dx);
-                    return 0;
-                }
                 int hz = HitTestMenu(*m, dx, dy);
                 if (hz != m->hover_zone) {
                     m->hover_zone = hz;
@@ -1392,7 +1101,7 @@ static LRESULT CALLBACK AppleMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case WM_MOUSELEAVE:
             if (m) {
                 m->mouse_tracked = false;
-                if (!m->dragging_slider && m->hover_zone != HIT_NONE) {
+                if (m->hover_zone != HIT_NONE) {
                     m->hover_zone = HIT_NONE;
                     RepaintMenu(*m);
                 }
@@ -1436,22 +1145,11 @@ static LRESULT CALLBACK AppleMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     }
                     CommitInlineRename(*m);
                 }
-                if (hz == HIT_SLIDER) {
-                    m->dragging_slider = true;
-                    SetCapture(hwnd);
-                    UpdateSliderFromX(*m, dx);
-                }
             }
             return 0;
 
         case WM_LBUTTONUP:
             if (m) {
-                if (m->dragging_slider) {
-                    m->dragging_slider = false;
-                    ReleaseCapture();
-                    RepaintMenu(*m);
-                    return 0;
-                }
                 float scale = static_cast<float>(m->dpi) / 96.0f;
                 float dx = static_cast<float>(static_cast<short>(LOWORD(lp))) / scale;
                 float dy = static_cast<float>(static_cast<short>(HIWORD(lp))) / scale;
@@ -1460,6 +1158,10 @@ static LRESULT CALLBACK AppleMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 m->skip_next_rename_click = false;
 
                 switch (hz) {
+                    case HIT_REFRESH:
+                        m->pending_post_action = 5;
+                        DismissMenu(*m, false);
+                        break;
                     case HIT_SCAN_DEVICES:
                         m->pending_post_action = 3;
                         DismissMenu(*m, false);
@@ -1513,9 +1215,7 @@ static LRESULT CALLBACK AppleMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     case HIT_KIND_1:
                     case HIT_KIND_2:
                     case HIT_KIND_3:
-                    case HIT_KIND_4:
-                    case HIT_KIND_5:
-                    case HIT_KIND_6: {
+                    case HIT_KIND_4: {
                         const UiState &st = GetState();
                         int ki = hz - HIT_KIND_0;
                         if (ki >= 0 && ki < kKindChoiceCount &&
@@ -1525,52 +1225,15 @@ static LRESULT CALLBACK AppleMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                         }
                         break;
                     }
-                    case HIT_STYLE_RESET: {
-                        const UiState &st = GetState();
-                        if (m->style_size_per_device && m->device_index >= 0 && static_cast<size_t>(m->device_index) < st.device_count) {
-                            ActionSetDeviceStyle(st.devices[m->device_index].id, -1);
-                            m->seg_target = static_cast<float>(static_cast<int>(GetState().tray_style));
-                            StartMenuAnim(*m);
-                        }
-                        break;
-                    }
-                    case HIT_SCALE_RESET: {
-                        const UiState &st = GetState();
-                        if (m->style_size_per_device && m->device_index >= 0 && static_cast<size_t>(m->device_index) < st.device_count) {
-                            ActionSetDeviceScale(st.devices[m->device_index].id, -1.0f);
-                            RepaintMenu(*m);
-                        }
-                        break;
-                    }
                     case HIT_DELETE_DEVICE:
                         m->pending_post_action = 4;
                         DismissMenu(*m, false);
                         break;
-                    case HIT_SEG_OCTANS:
-                    case HIT_SEG_NEBULA:
-                    case HIT_SEG_PULSAR: {
-                        int si = (hz == HIT_SEG_OCTANS) ? 0 : ((hz == HIT_SEG_NEBULA) ? 1 : 2);
-                        const UiState &st = GetState();
-                        if (m->style_size_per_device && m->device_index >= 0 && static_cast<size_t>(m->device_index) < st.device_count) {
-                            ActionSetDeviceStyle(st.devices[m->device_index].id, si);
-                        } else {
-                            ActionToggleTrayStyle(static_cast<TrayStyle>(si));
-                        }
-                        m->seg_target = static_cast<float>(si);
-                        StartMenuAnim(*m);
-                        break;
-                    }
                     case HIT_AUTOSTART: {
                         ActionToggleAutostart();
                         const UiState &st = GetState();
                         bool on = (st.ops.get_autostart && st.ops.get_autostart(st.backend_ctx) != 0);
                         m->auto_target = on ? 1.0f : 0.0f;
-                        StartMenuAnim(*m);
-                        break;
-                    }
-                    case HIT_AUTO_UPDATE: {
-                        ActionToggleAutoCheckUpdates();
-                        m->upd_target = GetState().auto_check_updates ? 1.0f : 0.0f;
                         StartMenuAnim(*m);
                         break;
                     }
@@ -1590,10 +1253,6 @@ static LRESULT CALLBACK AppleMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     case HIT_DEMO_COUNT:
                         ActionRunDemoAction(4);
                         break;
-                    case HIT_ABOUT:
-                        m->pending_post_action = 5;
-                        DismissMenu(*m, false);
-                        break;
                     case HIT_QUIT:
                         m->pending_post_action = 2;
                         DismissMenu(*m, false);
@@ -1601,29 +1260,6 @@ static LRESULT CALLBACK AppleMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     default:
                         break;
                 }
-            }
-            return 0;
-
-        case WM_MOUSEWHEEL:
-            if (m && m->has_style_size) {
-                short delta = GET_WHEEL_DELTA_WPARAM(wp);
-                float step = (delta > 0) ? 0.05f : -0.05f;
-                const UiState &st = GetState();
-                if (m->style_size_per_device && m->device_index >= 0 && static_cast<size_t>(m->device_index) < st.device_count) {
-                    const char *did = st.devices[m->device_index].id;
-                    ActionSetDeviceScale(did, ClampF(GetEffectiveDeviceScale(st, did) + step, 0.0f, kMaxTrayScale));
-                } else {
-                    ActionSetTrayScale(ClampF(st.tray_scale + step, 0.0f, kMaxTrayScale));
-                }
-                RepaintMenu(*m);
-                return 0;
-            }
-            break;
-
-        case WM_CAPTURECHANGED:
-            if (m && m->dragging_slider) {
-                m->dragging_slider = false;
-                RepaintMenu(*m);
             }
             return 0;
 
@@ -1635,20 +1271,20 @@ static LRESULT CALLBACK AppleMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             break;
 
         case WM_ACTIVATE:
-            if (m && LOWORD(wp) == WA_INACTIVE && m->ready_for_dismiss && !m->dragging_slider) {
+            if (m && LOWORD(wp) == WA_INACTIVE && m->ready_for_dismiss) {
                 HWND activated = reinterpret_cast<HWND>(lp);
                 DismissMenu(*m, activated != m->owner);
             }
             return 0;
 
         case WM_ACTIVATEAPP:
-            if (m && wp == FALSE && m->ready_for_dismiss && !m->dragging_slider) {
+            if (m && wp == FALSE && m->ready_for_dismiss) {
                 DismissMenu(*m, true);
             }
             return 0;
 
         case WM_KILLFOCUS:
-            if (m && m->ready_for_dismiss && !m->dragging_slider) {
+            if (m && m->ready_for_dismiss) {
                 HWND next_w = reinterpret_cast<HWND>(wp);
                 if (next_w != hwnd && next_w != m->edit_hwnd) {
                     DismissMenu(*m, next_w != m->owner);
@@ -1657,7 +1293,7 @@ static LRESULT CALLBACK AppleMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
 
         case WM_CANCELMODE:
-            if (m && m->ready_for_dismiss && !m->dragging_slider) {
+            if (m && m->ready_for_dismiss) {
                 DismissMenu(*m, true);
             }
             return 0;
@@ -1709,13 +1345,8 @@ void ShowApplePopoverMenu(HWND owner, int screen_x, int screen_y, int device_ind
     m.dpi = GetMonitorDpiSafe(mon, owner);
     QueryPerformanceFrequency(&m.qpc_freq);
     bool valid_dev = (device_index >= 0 && static_cast<size_t>(device_index) < st.device_count);
-    TrayStyle init_style = (valid_dev && (mode == MENU_MODE_PANEL_DEVICE || mode == MENU_MODE_TRAY))
-        ? GetEffectiveDeviceStyle(st, st.devices[device_index].id)
-        : st.tray_style;
-    m.seg_pos = m.seg_target = static_cast<float>(static_cast<int>(init_style));
     bool auto_on = (st.ops.get_autostart && st.ops.get_autostart(st.backend_ctx) != 0);
     m.auto_pos = m.auto_target = auto_on ? 1.0f : 0.0f;
-    m.upd_pos = m.upd_target = st.auto_check_updates ? 1.0f : 0.0f;
     bool alert_on = valid_dev ? IsDeviceAlertEnabled(st, st.devices[device_index].id) : false;
     m.alert_pos = m.alert_target = alert_on ? 1.0f : 0.0f;
     LayoutMenu(m);
@@ -1793,7 +1424,7 @@ void ShowApplePopoverMenu(HWND owner, int screen_x, int screen_y, int device_ind
     m.rt.Reset();
     m.round_stroke.Reset();
     m.fmt_right.Reset();
-    m.fmt_seg.Reset();
+    m.fmt_button.Reset();
     m.fmt_small.Reset();
     m.fmt_dev_name.Reset();
     m.fmt_item.Reset();
@@ -1804,13 +1435,15 @@ void ShowApplePopoverMenu(HWND owner, int screen_x, int screen_y, int device_ind
     if (owner && owner == PanelGetHwnd() && PanelIsVisible()) {
         if (post_action == 0 && dismissed_outside) {
             PanelHide();
-        } else if (post_action == 0) {
+        } else if (post_action == 0 || post_action == 5) {
             SetForegroundWindow(owner);
         }
     }
 
     if (post_action == 1) {
         ActionPromptRenameDevice(rename_idx);
+    } else if (post_action == 5) {
+        ActionTriggerRefresh();
     } else if (post_action == 2) {
         ActionRequestQuit();
     } else if (post_action == 3) {
@@ -1822,8 +1455,6 @@ void ShowApplePopoverMenu(HWND owner, int screen_x, int screen_y, int device_ind
             strncpy(del_id, cur.devices[rename_idx].id, sizeof(del_id) - 1);
             ActionRemoveDevice(del_id);
         }
-    } else if (post_action == 5) {
-        ActionShowAboutDialog();
     }
 }
 

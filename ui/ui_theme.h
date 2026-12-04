@@ -18,7 +18,6 @@ struct ThemePalette {
     D2D1_COLOR_F card_bg;
     D2D1_COLOR_F card_bg_hover;
     D2D1_COLOR_F card_border;
-    D2D1_COLOR_F card_border_pinned;
 
     /* Header & button surface */
     D2D1_COLOR_F btn_hover_bg;
@@ -30,7 +29,7 @@ struct ThemePalette {
     D2D1_COLOR_F text_secondary;
     D2D1_COLOR_F text_muted;
 
-    /* Unified battery semantic tokens shared across Octans / Nebula / Pulsar */
+    /* Unified battery semantic tokens for Octans */
     D2D1_COLOR_F ring_track;
     D2D1_COLOR_F ring_normal;       /* >40%:  #34C759 / #30D158 */
     D2D1_COLOR_F ring_mid;          /* 21-40%: #FF9500 / #FF9F0A */
@@ -64,7 +63,7 @@ struct LiquidGradientColors {
 };
 
 /* Semantic accent color for a given device view and display style. */
-D2D1_COLOR_F GetDeviceAccentColor(const octans_device_view_t &dev, const ThemePalette &pal, TrayStyle style = TRAY_STYLE_OCTANS);
+D2D1_COLOR_F GetDeviceAccentColor(const octans_device_view_t &dev, const ThemePalette &pal);
 /* Translucent 3-stop liquid gradient + back-wave palette for Octans (default liquid) style. */
 LiquidGradientColors GetDeviceLiquidColors(const octans_device_view_t &dev, const ThemePalette &pal);
 

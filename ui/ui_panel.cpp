@@ -15,10 +15,10 @@ static constexpr UINT_PTR TIMER_IDLE_TRIM = 3;
 
 /* Layout constants (DIPs) */
 static constexpr float kPanelPadX      = 16.0f;
-static constexpr float kPanelPadTop    = 12.0f;
+static constexpr float kPanelPadTop    = 6.0f;
 static constexpr float kPanelPadBottom = 12.0f;
-static constexpr float kHeaderH        = 30.0f;
-static constexpr float kHeaderGap      = 10.0f;
+static constexpr float kHeaderH        = 26.0f;
+static constexpr float kHeaderGap      = 4.0f;
 static constexpr float kCardW          = 152.0f;
 static constexpr float kCardH          = 134.0f;
 static constexpr float kCardGap        = 12.0f;
@@ -37,7 +37,6 @@ struct CardAnim {
     float pct_dur;      /* Duration in seconds (0.52s on panel open, 0.42s on live updates) */
     float hover_t;
     float enter_t;      /* Staggered card entrance [<=0 .. 1] */
-    float pulse_t;      /* Tactile click/pin spring pulse [1 -> 0] */
     bool initialized;
 };
 
@@ -78,15 +77,13 @@ struct PanelContext {
     LARGE_INTEGER qpc_freq = {};
     LARGE_INTEGER last_qpc = {};
     uint64_t last_show_ms = 0;
-    float refresh_spin_deg = 0.0f;
-    bool refresh_spinning = false;
+    ULONGLONG refresh_started_ms = 0;
     float brand_anim_t = 1.0f;
     float liquid_wave_sec = 0.0f;
     float scan_elapsed_sec = 0.0f;
     float scan_done_sec = 0.0f;
     float scan_overlay_t = 0.0f;
     int scan_anim_variant = 0; /* 0 = polar radar (Scheme 1), 1 = constellation lock-on (Scheme 4) */
-    float refresh_tip_t = 0.0f;
     float refresh_done_sec = 0.0f;
     bool refresh_done_active = false;
     float scan_locked_w = 0.0f;
@@ -94,7 +91,7 @@ struct PanelContext {
 
     /* Interaction & inertial scroll state */
     int hover_card = -1;
-    int hover_header_btn = 0; /* 0=none, 1=refresh, 2=more, 3=discover, 4=update_pill */
+    int hover_header_btn = 0; /* 0=none, 2=more, 3=discover */
     bool mouse_tracked = false;
     int tooltip_card = -1;
     float tooltip_t = 0.0f;
@@ -103,8 +100,6 @@ struct PanelContext {
     float max_scroll_y = 0.0f;
 
     /* Cached hit rects (DIPs) */
-    D2D1_RECT_F update_pill_rc = {};
-    D2D1_RECT_F refresh_btn_rc = {};
     D2D1_RECT_F more_btn_rc = {};
     D2D1_RECT_F discover_btn_rc = {};
     D2D1_RECT_F grid_hit_rc = {};
@@ -277,7 +272,7 @@ static bool EnsureDirectWriteResources() {
     };
 
     make_fmt(g_panel.fmt_title,    DWRITE_FONT_WEIGHT_SEMI_BOLD, 13.5f, DWRITE_TEXT_ALIGNMENT_LEADING,  true);
-    make_fmt(g_panel.fmt_subtitle, DWRITE_FONT_WEIGHT_REGULAR,   11.5f, DWRITE_TEXT_ALIGNMENT_LEADING,  true);
+    make_fmt(g_panel.fmt_subtitle, DWRITE_FONT_WEIGHT_MEDIUM, 12.5f, DWRITE_TEXT_ALIGNMENT_LEADING, true);
     make_fmt(g_panel.fmt_percent,  DWRITE_FONT_WEIGHT_SEMI_BOLD, 19.5f, DWRITE_TEXT_ALIGNMENT_CENTER,   false);
     make_fmt(g_panel.fmt_name,     DWRITE_FONT_WEIGHT_MEDIUM,    12.0f, DWRITE_TEXT_ALIGNMENT_CENTER,   true);
     make_fmt(g_panel.fmt_sublabel, DWRITE_FONT_WEIGHT_REGULAR,   10.2f, DWRITE_TEXT_ALIGNMENT_CENTER,   true);
@@ -374,7 +369,7 @@ static void ComputeLayoutMetrics() {
 
     if (count <= 1) {
         cols = 1;
-        grid_w = kCardW + ((st.auto_check_updates && st.update_available) ? 108.0f : 76.0f); /* Consistent 1-device width & header clearance */
+        grid_w = kCardW + 76.0f;
         g_panel.logical_w = kPanelPadX * 2.0f + grid_w;
         grid_content_h = (count == 0 && st.demo_hooks.on_action != nullptr) ? 116.0f : kCardH;
         grid_view_h = grid_content_h;
@@ -407,17 +402,6 @@ static void ComputeLayoutMetrics() {
     float btn_y = kPanelPadTop + (kHeaderH - btn_sz) * 0.5f;
     float more_r = g_panel.logical_w - kPanelPadX;
     g_panel.more_btn_rc = MakeRect(more_r - btn_sz, btn_y, more_r, btn_y + btn_sz);
-    float ref_r = g_panel.more_btn_rc.left - 4.0f;
-    g_panel.refresh_btn_rc = MakeRect(ref_r - btn_sz, btn_y, ref_r, btn_y + btn_sz);
-    if (st.auto_check_updates && st.update_available && st.scan_phase == SCAN_IDLE && !(st.demo_hooks.on_action != nullptr)) {
-        float pill_w = 54.0f;
-        float pill_h = 21.0f;
-        float pill_r = g_panel.refresh_btn_rc.left - 6.0f;
-        float pill_y = kPanelPadTop + (kHeaderH - pill_h) * 0.5f;
-        g_panel.update_pill_rc = MakeRect(pill_r - pill_w, pill_y, pill_r, pill_y + pill_h);
-    } else {
-        g_panel.update_pill_rc = {};
-    }
 
     g_panel.grid_hit_rc = MakeRect(
         kPanelPadX,
@@ -869,98 +853,47 @@ static void RenderPanel(HDC paint_dc = nullptr) {
     set_bg_col(pal.panel_outer_border);
     ctx->DrawRoundedRectangle(MakeRoundedRect(outer_rc, kPanelRadius - 0.5f, kPanelRadius - 0.5f), brush.Get(), 1.0f);
 
-    /* 2. Minimal Header: Octans Vector Wordmark + "· N 台设备" + Refresh / More icon buttons */
-    float header_top = kPanelPadTop;
-    float header_bot = header_top + kHeaderH;
-
-    D2D1_RECT_F wm_rc = MakeRect(kPanelPadX, header_top + 2.5f, kPanelPadX + 76.0f, header_top + 23.5f);
-    DrawOctansWordmark(
-        g_panel.d2d_factory.Get(),
-        ctx,
-        wm_rc,
-        st.is_dark,
-        g_panel.brand_anim_t,
-        content_alpha
-    );
-
-    wchar_t count_buf[48] = {};
-    if (st.scan_phase == SCAN_ACTIVE) {
-        wcscpy(count_buf, L"\u00b7 \u626b\u63cf\u4e2d");
-    } else if (st.device_count > 0) {
-        _snwprintf(count_buf, 47, L"\u00b7 %u \u53f0\u8bbe\u5907", static_cast<unsigned>(st.device_count));
+    // One compact title slot. Use the original 2.5 DIP slide and completion colors.
+    const float mid_y = kPanelPadTop + kHeaderH * 0.5f;
+    const auto success = st.is_dark ? HexColor(0x34D399, 0.95f) : HexColor(0x10B981, 0.95f);
+    auto title = [&](const wchar_t *text, D2D1_COLOR_F color, float alpha, float dy, float inset = 0.0f) {
+        if (alpha <= 0.01f) return;
+        set_col(color, alpha);
+        auto r = MakeRect(kPanelPadX + inset, kPanelPadTop + dy, g_panel.more_btn_rc.left - 6.0f,
+                          kPanelPadTop + kHeaderH + dy);
+        ctx->DrawText(text, static_cast<UINT32>(wcslen(text)), g_panel.fmt_subtitle.Get(),
+                      r, brush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    };
+    wchar_t count_buf[32] = {};
+    _snwprintf(count_buf, 31, L"%u \u53f0\u8bbe\u5907", static_cast<unsigned>(st.device_count));
+    auto show_count = [&](float progress) {
+        title(count_buf, pal.text_primary, 1.0f - progress, -2.5f * progress);
+    };
+    if (st.scan_phase != SCAN_IDLE || (g_panel.scan_overlay_t > 0.005f &&
+        !st.refresh_pending && !g_panel.refresh_done_active)) {
+        const float visible = EaseOutCubic(ClampF(g_panel.scan_overlay_t, 0.0f, 1.0f));
+        const float done = EaseOutCubic(ClampF(g_panel.scan_done_sec / 0.24f, 0.0f, 1.0f));
+        show_count(visible);
+        title(L"\u626b\u63cf\u4e2d", pal.text_secondary, visible * (1.0f - done), 2.5f * (1.0f - visible - done));
+        title(L"\u626b\u63cf\u5b8c\u6210", success, visible * done, 2.5f * (1.0f - visible * done));
+    } else if (st.refresh_pending || g_panel.refresh_done_active) {
+        const float elapsed = static_cast<float>(GetTickCount64() - g_panel.refresh_started_ms) / 1000.0f;
+        const float t = st.refresh_pending ? 0.0f : g_panel.refresh_done_sec;
+        const float enter = EaseOutCubic(ClampF(elapsed / 0.16f, 0.0f, 1.0f));
+        const float done = EaseOutCubic(ClampF(t / 0.24f, 0.0f, 1.0f));
+        const float exit = EaseOutCubic(ClampF((t - 1.34f) / 0.44f, 0.0f, 1.0f));
+        const float busy = enter * (1.0f - done);
+        const float dy = 2.5f * (1.0f - enter - done);
+        show_count(enter * (1.0f - exit));
+        if (busy > 0.01f) {
+            set_col(pal.text_secondary, busy);
+            DrawRefreshIcon(g_panel.d2d_factory.Get(), ctx, brush.Get(), g_panel.round_stroke.Get(),
+                            kPanelPadX + 6.5f, mid_y + dy, 5.4f, fmodf(elapsed * 540.0f, 360.0f));
+            title(L"\u5237\u65b0\u4e2d", pal.text_secondary, busy, dy, 19.0f);
+        }
+        title(L"\u5df2\u5237\u65b0", success, done * (1.0f - exit), 2.5f * (1.0f - done + exit));
     } else {
-        wcscpy(count_buf, L"\u00b7 \u65e0\u8bbe\u5907");
-    }
-    float sub_right = (g_panel.update_pill_rc.right > g_panel.update_pill_rc.left)
-        ? (g_panel.update_pill_rc.left - 6.0f)
-        : (g_panel.refresh_btn_rc.left - 6.0f);
-    D2D1_RECT_F sub_rc = MakeRect(kPanelPadX + 79.0f, header_top + 3.0f, sub_right, header_bot);
-
-    /* Subtle whisper-quiet header cross-fade ("· 已刷新") when manual refresh completes */
-    float ref_badge_a = 0.0f;
-    if (g_panel.refresh_done_active && st.scan_phase == SCAN_IDLE) {
-        float t = g_panel.refresh_done_sec;
-        if (t < 0.24f) {
-            ref_badge_a = EaseOutCubic(t / 0.24f);
-        } else if (t < 1.34f) {
-            ref_badge_a = 1.0f;
-        } else if (t < 1.78f) {
-            ref_badge_a = 1.0f - EaseOutCubic((t - 1.34f) / 0.44f);
-        }
-    }
-    if (ref_badge_a < 0.99f) {
-        D2D1_RECT_F cnt_rc = MakeRect(sub_rc.left, sub_rc.top - ref_badge_a * 2.5f, sub_rc.right, sub_rc.bottom - ref_badge_a * 2.5f);
-        set_col(pal.text_secondary, 1.0f - ref_badge_a);
-        ctx->DrawText(count_buf, static_cast<UINT32>(wcslen(count_buf)), g_panel.fmt_subtitle.Get(), cnt_rc, brush.Get());
-    }
-    if (ref_badge_a > 0.01f) {
-        D2D1_RECT_F done_rc = MakeRect(sub_rc.left, sub_rc.top + (1.0f - ref_badge_a) * 2.5f, sub_rc.right, sub_rc.bottom + (1.0f - ref_badge_a) * 2.5f);
-        set_col(st.is_dark ? HexColor(0x34D399, 0.95f) : HexColor(0x10B981, 0.95f), ref_badge_a);
-        ctx->DrawText(L"\u00b7 \u5df2\u5237\u65b0", 5, g_panel.fmt_subtitle.Get(), done_rc, brush.Get());
-    }
-
-    /* Optional top-right new-version notification pill ("↑ 新版") */
-    if (g_panel.update_pill_rc.right > g_panel.update_pill_rc.left) {
-        const D2D1_RECT_F &ur = g_panel.update_pill_rc;
-        bool hov = (g_panel.hover_header_btn == 4);
-        D2D1_COLOR_F up_fg = st.is_dark ? HexColor(0x34D399, 1.0f) : HexColor(0x059669, 1.0f);
-        D2D1_COLOR_F up_bg = st.is_dark
-            ? (hov ? HexColor(0x34D399, 0.24f) : HexColor(0x34D399, 0.14f))
-            : (hov ? HexColor(0x10B981, 0.18f) : HexColor(0x10B981, 0.10f));
-        D2D1_COLOR_F up_bd = st.is_dark
-            ? HexColor(0x34D399, hov ? 0.65f : 0.36f)
-            : HexColor(0x059669, hov ? 0.55f : 0.30f);
-
-        set_col(up_bg);
-        ctx->FillRoundedRectangle(MakeRoundedRect(ur, 10.5f, 10.5f), brush.Get());
-        set_col(up_bd);
-        ctx->DrawRoundedRectangle(
-            MakeRoundedRect(MakeRect(ur.left + 0.5f, ur.top + 0.5f, ur.right - 0.5f, ur.bottom - 0.5f), 10.0f, 10.0f),
-            brush.Get(), 1.0f
-        );
-        set_col(up_fg);
-        ctx->DrawText(L"\u2191 \u65b0\u7248", 4, g_panel.fmt_tooltip.Get(), ur, brush.Get());
-    }
-
-    /* Refresh button */
-    {
-        bool hov = (g_panel.hover_header_btn == 1);
-        float cx = (g_panel.refresh_btn_rc.left + g_panel.refresh_btn_rc.right) * 0.5f;
-        float cy = (g_panel.refresh_btn_rc.top + g_panel.refresh_btn_rc.bottom) * 0.5f;
-        if (hov) {
-            set_col(pal.btn_hover_bg);
-            ctx->FillEllipse(MakeEllipse(cx, cy, 13.0f, 13.0f), brush.Get());
-        }
-        set_col(hov ? pal.btn_icon_hover : pal.btn_icon);
-        DrawRefreshIcon(
-            g_panel.d2d_factory.Get(),
-            ctx,
-            brush.Get(),
-            g_panel.round_stroke.Get(),
-            cx, cy,
-            5.6f,
-            g_panel.refresh_spin_deg
-        );
+        show_count(0.0f);
     }
 
     /* More (...) button */
@@ -1038,7 +971,7 @@ static void RenderPanel(HDC paint_dc = nullptr) {
                     brush.Get(), 1.0f
                 );
 
-                /* Optically centered radar icon + "扫描设备" label */
+                /* Optically centered radar icon + "\u626b\u63cf\u8bbe\u5907" label */
                 float bcx = (br.left + br.right) * 0.5f;
                 float bcy = (br.top + br.bottom) * 0.5f;
                 set_col(hov ? accent : pal.text_secondary, empty_a);
@@ -1057,18 +990,15 @@ static void RenderPanel(HDC paint_dc = nullptr) {
                 continue;
             }
 
-            bool is_pinned = IsDevicePinned(st, d.id);
             float ht = g_panel.anims[i].hover_t;
             float ent = EaseOutQuint(ClampF(g_panel.anims[i].enter_t, 0.0f, 1.0f));
-            float pulse = g_panel.anims[i].pulse_t;
             bool muted = IsDeviceMuted(d);
 
             float card_cx = (cr.left + cr.right) * 0.5f;
             float card_cy = (cr.top + cr.bottom) * 0.5f;
             /* Tactile card transform: staggered rise + subtle hover lift + click spring bounce */
             float hover_scale = 1.0f + ht * 0.020f;
-            float press_dip = (pulse > 0.0f) ? (-0.030f * sinf(pulse * 3.14159265f)) : 0.0f;
-            float card_scale = LerpF(0.94f, 1.0f, ent) * (hover_scale + press_dip);
+            float card_scale = LerpF(0.94f, 1.0f, ent) * hover_scale;
             float card_ty = (1.0f - ent) * 11.0f - ht * 1.6f;
 
             D2D1_MATRIX_3X2_F base_xf = {};
@@ -1095,150 +1025,40 @@ static void RenderPanel(HDC paint_dc = nullptr) {
             ctx->FillRoundedRectangle(crr, brush.Get());
 
             D2D1_RECT_F cbr = MakeRect(cr.left + 0.5f, cr.top + 0.5f, cr.right - 0.5f, cr.bottom - 0.5f);
-            set_card_col(is_pinned ? pal.card_border_pinned : pal.card_border);
-            ctx->DrawRoundedRectangle(MakeRoundedRect(cbr, kCardRadius - 0.5f, kCardRadius - 0.5f), brush.Get(), is_pinned ? 1.35f : 1.0f);
+            set_card_col(pal.card_border);
+            ctx->DrawRoundedRectangle(MakeRoundedRect(cbr, kCardRadius - 0.5f, kCardRadius - 0.5f), brush.Get(), 1.0f);
 
-            /* Multi-pin badge at top-right: always visible when pinned, subtle outline on hover */
-            TrayStyle card_style = GetEffectiveDeviceStyle(st, d.id);
-            D2D1_COLOR_F accent = GetDeviceAccentColor(d, pal, card_style);
-            if (is_pinned || ht > 0.04f) {
-                float px = cr.right - 14.0f;
-                float py = cr.top + 14.0f;
-                if (is_pinned) {
-                    set_card_col(accent, 0.94f);
-                    DrawPinIcon(g_panel.d2d_factory.Get(), ctx, brush.Get(), px, py, 5.2f, true);
-                } else {
-                    set_card_col(pal.text_muted, ht * 0.88f);
-                    DrawPinIcon(g_panel.d2d_factory.Get(), ctx, brush.Get(), px, py, 5.0f, false);
-                }
-            }
-
-            /* Battery Visual Widget — adapts smoothly to Octans / Nebula / Pulsar */
             float cx = card_cx;
             float ring_cy = cr.top + 39.0f;
-            float ring_r = 25.5f;
-            float ring_stroke = 5.4f;
             float frac = (d.battery_percent >= 0) ? ClampF(g_panel.anims[i].display_pct / 100.0f, 0.0f, 1.0f) : 0.0f;
 
-            /* Expanding halo pulse when clicked/pinned */
-            if (pulse > 0.01f) {
-                float halo_r = ring_r + (1.0f - pulse) * 9.0f;
-                set_card_col(accent, pulse * 0.42f);
-                ctx->DrawEllipse(MakeEllipse(cx, ring_cy, halo_r, halo_r), brush.Get(), 2.2f * pulse);
-            }
+            D2D1_COLOR_F accent = GetDeviceAccentColor(d, pal);
+            LiquidGradientColors lc = GetDeviceLiquidColors(d, pal);
+            float ca = content_alpha * card_alpha;
+            float wave_t = IsDeviceMuted(d) ? -1.0f : (g_panel.liquid_wave_sec + static_cast<float>(i) * 0.85f);
 
-            if (card_style == TRAY_STYLE_OCTANS) {
-                /* Scheme 1 (Octans, Default): Translucent 3-stop gradient liquid silhouette + gentle dual-layer wave */
-                LiquidGradientColors lc = GetDeviceLiquidColors(d, pal);
-                float ca = content_alpha * card_alpha;
-                float wave_t = IsDeviceMuted(d) ? -1.0f : (g_panel.liquid_wave_sec + static_cast<float>(i) * 0.85f);
+            DrawLiquidSilhouetteGlyph(
+                g_panel.d2d_factory.Get(),
+                ctx,
+                g_panel.round_stroke.Get(),
+                d.kind,
+                cx, ring_cy,
+                54.0f,
+                frac,
+                lc.top, lc.mid, lc.bot, lc.wave_back,
+                pal.kit_track, pal.kit_detail_ink,
+                wave_t,
+                ca
+            );
 
-                DrawLiquidSilhouetteGlyph(
-                    g_panel.d2d_factory.Get(),
-                    ctx,
-                    g_panel.round_stroke.Get(),
-                    d.kind,
-                    cx, ring_cy,
-                    54.0f,
-                    frac,
-                    lc.top, lc.mid, lc.bot, lc.wave_back,
-                    pal.kit_track, pal.kit_detail_ink,
-                    wave_t,
-                    ca
-                );
-
-                if (d.power_state == OCTANS_PWR_CHARGING || d.power_state == OCTANS_PWR_FULL) {
-                    float bx = cx + 19.0f;
-                    float by = ring_cy + 18.0f;
-                    float br = 8.2f;
-                    set_card_col(pal.bolt_badge_bg);
-                    ctx->FillEllipse(MakeEllipse(bx, by, br, br), brush.Get());
-                    set_card_col(accent);
-                    DrawLightningBolt(g_panel.d2d_factory.Get(), ctx, brush.Get(), bx, by, 5.4f);
-                }
-            } else if (card_style == TRAY_STYLE_PULSAR) {
-                /* Scheme 3 (Pulsar): 12-Segment Precision Radial Dial + sleek outline icon */
-                ComPtr<ID2D1SolidColorBrush> act_b, trk_b;
-                D2D1_COLOR_F ac = accent;
-                D2D1_COLOR_F tc = pal.kit_track;
-                ac.a *= (content_alpha * card_alpha);
-                tc.a *= (content_alpha * card_alpha);
-                ctx->CreateSolidColorBrush(ac, act_b.Put());
-                ctx->CreateSolidColorBrush(tc, trk_b.Put());
-                if (act_b && trk_b) {
-                    DrawPrecisionDialArc(
-                        ctx,
-                        act_b.Get(),
-                        trk_b.Get(),
-                        g_panel.round_stroke.Get(),
-                        cx, ring_cy + 1.0f,
-                        19.5f,
-                        26.5f,
-                        2.85f,
-                        frac
-                    );
-                }
-
-                set_card_col(muted ? pal.glyph_muted : pal.glyph_active);
-                DrawDeviceGlyph(
-                    g_panel.d2d_factory.Get(),
-                    ctx,
-                    brush.Get(),
-                    d.kind,
-                    cx, ring_cy + 1.0f,
-                    11.0f,
-                    false
-                );
-
-                if (d.power_state == OCTANS_PWR_CHARGING || d.power_state == OCTANS_PWR_FULL) {
-                    float bx = cx;
-                    float by = ring_cy + 23.0f;
-                    float br = 7.8f;
-                    set_card_col(pal.bolt_badge_bg);
-                    ctx->FillEllipse(MakeEllipse(bx, by, br, br), brush.Get());
-                    set_card_col(accent);
-                    DrawLightningBolt(g_panel.d2d_factory.Get(), ctx, brush.Get(), bx, by, 5.2f);
-                }
-            } else {
-                /* Scheme 2 (Nebula): Classic Circular Battery Ring + sleek outline icon */
-                set_card_col(pal.ring_track);
-                ctx->DrawEllipse(MakeEllipse(cx, ring_cy, ring_r, ring_r), brush.Get(), ring_stroke);
-
-                if (d.battery_percent >= 0 && frac > 0.005f) {
-                    set_card_col(accent);
-                    DrawBatteryRingArc(
-                        g_panel.d2d_factory.Get(),
-                        ctx,
-                        brush.Get(),
-                        g_panel.round_stroke.Get(),
-                        cx, ring_cy,
-                        ring_r,
-                        ring_stroke,
-                        frac,
-                        (d.power_state == OCTANS_PWR_CHARGING)
-                    );
-                }
-
-                set_card_col(muted ? pal.glyph_muted : pal.glyph_active);
-                DrawDeviceGlyph(
-                    g_panel.d2d_factory.Get(),
-                    ctx,
-                    brush.Get(),
-                    d.kind,
-                    cx, ring_cy,
-                    11.4f,
-                    false
-                );
-
-                if (d.power_state == OCTANS_PWR_CHARGING || d.power_state == OCTANS_PWR_FULL) {
-                    float bx = cx;
-                    float by = ring_cy + ring_r;
-                    float br = 8.2f;
-                    set_card_col(pal.bolt_badge_bg);
-                    ctx->FillEllipse(MakeEllipse(bx, by, br, br), brush.Get());
-                    set_card_col(pal.bolt_color);
-                    DrawLightningBolt(g_panel.d2d_factory.Get(), ctx, brush.Get(), bx, by, 5.6f);
-                }
+            if (d.power_state == OCTANS_PWR_CHARGING || d.power_state == OCTANS_PWR_FULL) {
+                float bx = cx + 19.0f;
+                float by = ring_cy + 18.0f;
+                float br = 8.2f;
+                set_card_col(pal.bolt_badge_bg);
+                ctx->FillEllipse(MakeEllipse(bx, by, br, br), brush.Get());
+                set_card_col(accent);
+                DrawLightningBolt(g_panel.d2d_factory.Get(), ctx, brush.Get(), bx, by, 5.4f);
             }
 
             /* Percentage (20pt SemiBold Tabular Figures) */
@@ -1268,7 +1088,7 @@ static void RenderPanel(HDC paint_dc = nullptr) {
             if (sem_kind == 1) {
                 set_card_col(pal.ring_low, 0.94f);
             } else if (sem_kind == 2) {
-                set_card_col((card_style == TRAY_STYLE_OCTANS && d.power_state == OCTANS_PWR_CHARGING)
+                set_card_col((d.power_state == OCTANS_PWR_CHARGING)
                     ? (st.is_dark ? HexColor(0x38BDF8, 1.0f) : HexColor(0x0284C7, 1.0f))
                     : pal.ring_charging, 0.94f);
             } else if (sem_kind == 3) {
@@ -1391,49 +1211,20 @@ static void RenderPanel(HDC paint_dc = nullptr) {
             FormatTooltipDetail(td, tip_text, 160);
             set_col(pal.text_primary, ClampF(g_panel.tooltip_t, 0.0f, 1.0f) * 0.92f);
             ctx->DrawText(tip_text, static_cast<UINT32>(wcslen(tip_text)), g_panel.fmt_tooltip.Get(), ftr, brush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
-        } else if (g_panel.hover_header_btn == 4 && st.auto_check_updates && st.update_available) {
-            wchar_t vw[32] = {};
-            MultiByteToWideChar(CP_UTF8, 0, st.update_version, -1, vw, 32);
-            wchar_t up_hint[96] = {};
-            _snwprintf(up_hint, 95, L"\u53d1\u73b0\u65b0\u7248\u672c v%ls \u00b7 \u70b9\u51fb\u67e5\u770b\u5e76\u66f4\u65b0", vw[0] ? vw : L"");
-            set_col(st.is_dark ? HexColor(0x34D399, 0.96f) : HexColor(0x059669, 0.96f));
-            ctx->DrawText(up_hint, static_cast<UINT32>(wcslen(up_hint)), g_panel.fmt_tooltip.Get(), ftr, brush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
         } else {
             wchar_t idle_hint[96] = {};
-            size_t active_pins = CountActivePinnedDevices(st);
             if (st.scan_phase == SCAN_ACTIVE) {
                 wcscpy(idle_hint, L"\u6b63\u5728\u5168\u76d8\u626b\u63cf 2.4G / \u84dd\u7259 / HID \u8bbe\u5907");
             } else if (st.scan_phase == SCAN_COMPLETE) {
                 wcscpy(idle_hint, L"\u626b\u63cf\u5b8c\u6210 \u00b7 \u5373\u5c06\u5448\u73b0\u5b9e\u65f6\u7535\u91cf");
             } else if (st.device_count == 0) {
                 wcscpy(idle_hint, L"\u652f\u6301 2.4G \u63a5\u6536\u5668 \u00b7 \u84dd\u7259\u5916\u8bbe \u00b7 \u6807\u51c6 HID \u8bbe\u5907");
-            } else if (active_pins > 0) {
-                _snwprintf(idle_hint, 95, L"\u5df2\u56fa\u5b9a %u \u53f0\u5230\u4efb\u52a1\u680f \u00b7 \u60ac\u505c\u5361\u7247\u67e5\u770b\u8be6\u60c5", static_cast<unsigned>(active_pins));
             } else {
-                wcscpy(idle_hint, L"\u70b9\u51fb\u8bbe\u5907\u56fa\u5b9a\u5230\u4efb\u52a1\u680f \u00b7 \u60ac\u505c\u5361\u7247\u67e5\u770b\u8be6\u60c5");
+                wcscpy(idle_hint, L"\u60ac\u505c\u67e5\u770b\u8be6\u60c5 \u00b7 \u53f3\u952e\u8bbe\u7f6e\u8bbe\u5907");
             }
             set_col(pal.text_muted, 1.0f - ClampF(g_panel.tooltip_t, 0.0f, 1.0f));
             ctx->DrawText(idle_hint, static_cast<UINT32>(wcslen(idle_hint)), g_panel.fmt_tooltip.Get(), ftr, brush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
         }
-    }
-
-    /* 5. Hover Micro-Tooltip Pill for Top-Right Refresh Button ("立即刷新电量") */
-    if (g_panel.refresh_tip_t > 0.02f) {
-        float rt_a = ClampF(g_panel.refresh_tip_t, 0.0f, 1.0f);
-        float tip_w = 78.0f;
-        float tip_h = 22.0f;
-        float rcx = (g_panel.refresh_btn_rc.left + g_panel.refresh_btn_rc.right) * 0.5f;
-        float tl = ClampF(rcx - tip_w * 0.5f, kPanelPadX, g_panel.logical_w - kPanelPadX - tip_w);
-        float tt = g_panel.refresh_btn_rc.bottom + 4.0f - (1.0f - rt_a) * 3.0f;
-        D2D1_RECT_F trc = MakeRect(tl, tt, tl + tip_w, tt + tip_h);
-        D2D1_ROUNDED_RECT trr = MakeRoundedRect(trc, 7.0f, 7.0f);
-
-        set_col(st.is_dark ? HexColor(0x2A2A30, 0.96f) : HexColor(0xFFFFFF, 0.96f), rt_a);
-        ctx->FillRoundedRectangle(trr, brush.Get());
-        set_col(pal.panel_outer_border, rt_a);
-        ctx->DrawRoundedRectangle(trr, brush.Get(), 0.9f);
-        set_col(pal.text_primary, rt_a * 0.92f);
-        ctx->DrawText(L"\u7acb\u5373\u5237\u65b0\u7535\u91cf", 6, g_panel.fmt_tooltip.Get(), trc, brush.Get());
     }
 
     HRESULT hr = ctx->EndDraw();
@@ -1510,7 +1301,7 @@ static void StepAnimations() {
         g_panel.panel_t = 1.0f;
     }
 
-    /* 2. Per-card staggered entrance, bounded ease-out battery ring sweep, hover lift & click pulse */
+    /* 2. Per-card staggered entrance, bounded ease-out battery ring sweep, hover lift */
     const UiState &st = GetState();
     float hover_alpha = 1.0f - expf(-dt * 16.0f);
     for (size_t i = 0; i < st.device_count && i < MAX_DEVICES; ++i) {
@@ -1544,13 +1335,6 @@ static void StepAnimations() {
             ca.hover_t = ht_target;
         }
 
-        if (ca.pulse_t > 0.005f) {
-            ca.pulse_t -= dt * (1.0f / 0.34f);
-            if (ca.pulse_t < 0.0f) ca.pulse_t = 0.0f;
-            any_active = true;
-        } else {
-            ca.pulse_t = 0.0f;
-        }
     }
 
     /* 3. Smooth inertial wheel scrolling */
@@ -1561,21 +1345,13 @@ static void StepAnimations() {
         g_panel.scroll_y = g_panel.target_scroll_y;
     }
 
-    /* 4. Tooltip smooth fade & refresh micro-tooltip fade */
+    /* Tooltip fade */
     float tip_target = (g_panel.tooltip_card >= 0) ? 1.0f : 0.0f;
     if (fabsf(g_panel.tooltip_t - tip_target) > 0.01f) {
         g_panel.tooltip_t = LerpF(g_panel.tooltip_t, tip_target, 1.0f - expf(-dt * 15.0f));
         any_active = true;
     } else {
         g_panel.tooltip_t = tip_target;
-    }
-
-    float ref_tip_target = (g_panel.hover_header_btn == 1) ? 1.0f : 0.0f;
-    if (fabsf(g_panel.refresh_tip_t - ref_tip_target) > 0.01f) {
-        g_panel.refresh_tip_t = LerpF(g_panel.refresh_tip_t, ref_tip_target, 1.0f - expf(-dt * 18.0f));
-        any_active = true;
-    } else {
-        g_panel.refresh_tip_t = ref_tip_target;
     }
 
     /* 5. Brand writing entrance, frosted scan overlay, completion bloom & smooth refresh feedback */
@@ -1612,20 +1388,7 @@ static void StepAnimations() {
             any_active = true;
         }
     }
-    if (g_panel.refresh_spinning || st.refresh_pending) {
-        g_panel.refresh_spin_deg += dt * 540.0f;
-        if (g_panel.refresh_spin_deg >= 360.0f) {
-            if (st.refresh_pending) {
-                g_panel.refresh_spin_deg = fmodf(g_panel.refresh_spin_deg, 360.0f);
-                any_active = true;
-            } else {
-                g_panel.refresh_spin_deg = 0.0f;
-                g_panel.refresh_spinning = false;
-            }
-        } else {
-            any_active = true;
-        }
-    }
+    if (st.refresh_pending) any_active = true;
     if (g_panel.refresh_done_active) {
         g_panel.refresh_done_sec += dt;
         if (g_panel.refresh_done_sec >= 1.78f) {
@@ -1640,8 +1403,7 @@ static void StepAnimations() {
     bool liquid_wave_active = false;
     if (st.device_count > 0 && st.scan_phase == SCAN_IDLE) {
         for (size_t i = 0; i < st.device_count && i < MAX_DEVICES; ++i) {
-            if (GetEffectiveDeviceStyle(st, st.devices[i].id) == TRAY_STYLE_OCTANS &&
-                !IsDeviceMuted(st.devices[i]) && st.devices[i].battery_percent > 0 && st.devices[i].battery_percent < 100) {
+            if (!IsDeviceMuted(st.devices[i]) && st.devices[i].battery_percent > 0 && st.devices[i].battery_percent < 100) {
                 liquid_wave_active = true;
                 break;
             }
@@ -1671,15 +1433,6 @@ static void HitTestAt(float dip_x, float dip_y, int *out_card, int *out_header_b
     *out_card = -1;
     *out_header_btn = 0;
 
-    if (g_panel.update_pill_rc.right > g_panel.update_pill_rc.left &&
-        PtInD2DRect(g_panel.update_pill_rc, dip_x, dip_y)) {
-        *out_header_btn = 4;
-        return;
-    }
-    if (PtInD2DRect(g_panel.refresh_btn_rc, dip_x, dip_y)) {
-        *out_header_btn = 1;
-        return;
-    }
     if (PtInD2DRect(g_panel.more_btn_rc, dip_x, dip_y)) {
         *out_header_btn = 2;
         return;
@@ -1707,7 +1460,7 @@ static LRESULT CALLBACK PanelWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
     switch (msg) {
         case WM_SETCURSOR:
             if (LOWORD(lp) == HTCLIENT) {
-                bool interactive = (g_panel.hover_card >= 0 || g_panel.hover_header_btn != 0);
+                bool interactive = (g_panel.hover_header_btn != 0);
                 SetCursor(LoadCursorW(nullptr, interactive ? IDC_HAND : IDC_ARROW));
                 return TRUE;
             }
@@ -1811,7 +1564,7 @@ static LRESULT CALLBACK PanelWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
                 g_panel.hover_card = new_card;
                 g_panel.hover_header_btn = new_btn;
 
-                SetCursor(LoadCursorW(nullptr, (new_card >= 0 || new_btn != 0) ? IDC_HAND : IDC_ARROW));
+                SetCursor(LoadCursorW(nullptr, (new_btn != 0) ? IDC_HAND : IDC_ARROW));
 
                 KillTimer(hwnd, TIMER_HOVER);
                 if (new_card >= 0) {
@@ -1860,9 +1613,7 @@ static LRESULT CALLBACK PanelWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
             int btn = 0;
             HitTestAt(dx, dy, &card, &btn);
 
-            if (btn == 1) {
-                ActionTriggerRefresh();
-            } else if (btn == 2) {
+            if (btn == 2) {
                 POINT pt = {
                     static_cast<LONG>(roundf(g_panel.more_btn_rc.right * scale)),
                     static_cast<LONG>(roundf(g_panel.more_btn_rc.bottom * scale))
@@ -1871,15 +1622,6 @@ static LRESULT CALLBACK PanelWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
                 ActionShowContextMenu(pt.x, pt.y, -1, MENU_MODE_PANEL_GENERAL);
             } else if (btn == 3) {
                 ActionTriggerFullScan();
-            } else if (btn == 4) {
-                ActionShowAboutDialog();
-            } else if (card >= 0) {
-                const UiState &st = GetState();
-                if (static_cast<size_t>(card) < st.device_count) {
-                    g_panel.anims[card].pulse_t = 1.0f;
-                    ActionTogglePinDevice(st.devices[card].id);
-                    StartAnimTimer();
-                }
             }
             return 0;
         }
@@ -2080,7 +1822,7 @@ void PanelShow(int anchor_x, int anchor_y, bool toggle_if_visible) {
 
     if (opening_fresh) {
         g_panel.panel_t = 0.02f;
-        g_panel.brand_anim_t = 0.0f;
+        g_panel.brand_anim_t = GetState().device_count == 0 ? 0.0f : 1.0f;
         /* Stagger cards & sweep battery rings crisply from 0% up to target in 520ms (no asymptotic tail) */
         const UiState &st = GetState();
         for (size_t i = 0; i < st.device_count && i < MAX_DEVICES; ++i) {
@@ -2090,7 +1832,6 @@ void PanelShow(int anchor_x, int anchor_y, bool toggle_if_visible) {
             g_panel.anims[i].pct_t = 0.0f;
             g_panel.anims[i].pct_dur = 0.52f;
             g_panel.anims[i].hover_t = 0.0f;
-            g_panel.anims[i].pulse_t = 0.0f;
         }
         ApplyWindowBoundsForAnim();
         ShowWindow(g_panel.hwnd, SW_SHOW);
@@ -2152,7 +1893,6 @@ void PanelOnDevicesChanged(const octans_device_view_t *devices, size_t count) {
         next.pct_dur = (old_init_count == 0) ? 0.56f : 0.42f;
         next.hover_t = 0.0f;
         next.enter_t = (old_init_count == 0) ? (-0.10f * static_cast<float>(i)) : 1.0f;
-        next.pulse_t = 0.0f;
         next.initialized = true;
 
         for (size_t j = 0; j < MAX_DEVICES; ++j) {
@@ -2161,7 +1901,6 @@ void PanelOnDevicesChanged(const octans_device_view_t *devices, size_t count) {
                 next.display_pct = old_anims[j].display_pct;
                 next.hover_t = old_anims[j].hover_t;
                 next.enter_t = old_anims[j].enter_t;
-                next.pulse_t = old_anims[j].pulse_t;
                 if (fabsf(old_anims[j].target_pct - tgt) > 0.1f) {
                     next.pct_start = old_anims[j].display_pct;
                     next.pct_t = 0.0f;
@@ -2194,31 +1933,16 @@ void PanelOnDevicesChanged(const octans_device_view_t *devices, size_t count) {
     }
 }
 
-void PanelOnPinnedChanged() {
+void PanelRefreshCards() {
     if (PanelIsVisible()) {
         RenderPanel();
-    }
-}
-
-void PanelOnStyleChanged() {
-    if (PanelIsVisible()) {
-        RenderPanel();
-        const UiState &st = GetState();
-        bool any_octans = (st.tray_style == TRAY_STYLE_OCTANS);
-        for (size_t i = 0; !any_octans && i < st.device_count && i < MAX_DEVICES; ++i) {
-            if (GetEffectiveDeviceStyle(st, st.devices[i].id) == TRAY_STYLE_OCTANS) {
-                any_octans = true;
-            }
-        }
-        if (any_octans) {
-            StartAnimTimer(false);
-        }
     }
 }
 
 void PanelOnScanStateChanged() {
     const UiState &st = GetState();
     if (st.scan_phase == SCAN_ACTIVE) {
+        g_panel.refresh_done_active = false;
         float cur_grid_h = g_panel.grid_hit_rc.bottom - g_panel.grid_hit_rc.top;
         if (g_panel.logical_w >= 200.0f && cur_grid_h >= kCardH) {
             g_panel.scan_locked_w = g_panel.logical_w;
@@ -2263,31 +1987,17 @@ void PanelOnThemeChanged(bool is_dark) {
     }
 }
 
-void PanelOnUpdateStateChanged() {
-    float prev_w = g_panel.logical_w;
-    float prev_h = g_panel.logical_h;
-    ComputeLayoutMetrics();
-    if (PanelIsVisible()) {
-        if ((fabsf(prev_w - g_panel.logical_w) > 0.5f || fabsf(prev_h - g_panel.logical_h) > 0.5f) &&
-            g_panel.has_anchor) {
-            ComputeTargetPosition(g_panel.anchor_x, g_panel.anchor_y);
-            ApplyWindowBoundsForAnim();
-        }
-        RenderPanel();
-    }
-}
-
-void PanelTriggerRefreshSpin() {
-    g_panel.refresh_spinning = true;
-    g_panel.refresh_spin_deg = 0.0f;
-    if (PanelIsVisible()) {
-        StartAnimTimer();
-    }
+void PanelOnRefreshStarted() {
+    g_panel.refresh_started_ms = GetTickCount64();
+    g_panel.refresh_done_active = false;
+    if (PanelIsVisible()) StartAnimTimer(true);
 }
 
 void PanelOnRefreshCompleted() {
     g_panel.refresh_done_active = true;
-    g_panel.refresh_done_sec = 0.0f;
+    // Give even a fast refresh one visible turn before the original completion fade.
+    const float elapsed = static_cast<float>(GetTickCount64() - g_panel.refresh_started_ms) / 1000.0f;
+    g_panel.refresh_done_sec = fminf(0.0f, elapsed - 2.0f / 3.0f);
     if (PanelIsVisible()) {
         StartAnimTimer();
     }

@@ -1,196 +1,51 @@
 #include "ui_fonts.h"
-#include <dwrite_3.h>
-#include <stdio.h>
+#include <dwrite_2.h>
 
 namespace octans_ui {
 
-struct FontEngine {
-    bool initialized = false;
-    bool loaded_anthropic_gdi = false;
-    bool loaded_noto_gdi = false;
-    wchar_t anthropic_path[MAX_PATH] = {};
-    wchar_t noto_path[MAX_PATH] = {};
-
-    ComPtr<IDWriteFactory5> factory5;
-    ComPtr<IDWriteFontCollection1> custom_collection;
-    ComPtr<IDWriteFontFallback> font_fallback;
-};
-
-static FontEngine g_fonts;
-
-static bool FileExistsW(const wchar_t *path) {
-    if (!path || !path[0]) return false;
-    DWORD attr = GetFileAttributesW(path);
-    return (attr != INVALID_FILE_ATTRIBUTES) && ((attr & FILE_ATTRIBUTE_DIRECTORY) == 0);
+// DirectWrite exposes the Windows 11 variable family by optical size.
+static const wchar_t *LatinFamily() {
+    static const bool available = [] {
+        ComPtr<IDWriteFactory> factory;
+        ComPtr<IDWriteFontCollection> fonts;
+        UINT32 index = 0;
+        BOOL found = FALSE;
+        return SUCCEEDED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+                          reinterpret_cast<IUnknown **>(factory.Put()))) &&
+               SUCCEEDED(factory->GetSystemFontCollection(fonts.Put())) &&
+               SUCCEEDED(fonts->FindFamilyName(L"Segoe UI Variable Text", &index, &found)) && found;
+    }();
+    return available ? L"Segoe UI Variable Text" : L"Segoe UI";
 }
 
-static bool LocateFontFile(const wchar_t *filename, const wchar_t *system_fallback, wchar_t *out_path, size_t cap) {
-    out_path[0] = L'\0';
-
-    wchar_t exe_dir[MAX_PATH] = {};
-    DWORD len = GetModuleFileNameW(nullptr, exe_dir, MAX_PATH);
-    if (len > 0 && len < MAX_PATH) {
-        wchar_t *slash = wcsrchr(exe_dir, L'\\');
-        if (slash) *slash = L'\0';
+const wchar_t *SystemEditFont(const wchar_t *text) {
+    for (; text && *text; ++text) {
+        if (*text >= 0x2E80) return L"Microsoft YaHei UI";
     }
+    return LatinFamily();
+}
 
-    const wchar_t *rel_candidates[] = {
-        L"%ls\\fonts\\%ls",
-        L"%ls\\..\\ui\\fonts\\%ls",
-        L"%ls\\ui\\fonts\\%ls"
+// Use installed families only. Keep Windows fallback for symbols and other scripts.
+static void UseChineseFallback(IDWriteFactory *factory, IDWriteTextFormat *format) {
+    ComPtr<IDWriteFactory2> dw;
+    ComPtr<IDWriteTextFormat1> fmt;
+    ComPtr<IDWriteFontFallbackBuilder> builder;
+    ComPtr<IDWriteFontFallback> system, fallback;
+    if (FAILED(factory->QueryInterface(__uuidof(IDWriteFactory2), dw.PutVoid())) ||
+        FAILED(format->QueryInterface(__uuidof(IDWriteTextFormat1), fmt.PutVoid())) ||
+        FAILED(dw->CreateFontFallbackBuilder(builder.Put())) ||
+        FAILED(dw->GetSystemFontFallback(system.Put()))) return;
+
+    const DWRITE_UNICODE_RANGE ranges[] = {
+        {0x2E80, 0x303F}, {0x3400, 0x4DBF}, {0x4E00, 0x9FFF},
+        {0xF900, 0xFAFF}, {0xFF00, 0xFFEF}
     };
-
-    for (size_t i = 0; i < 3; ++i) {
-        if (!exe_dir[0]) continue;
-        _snwprintf(out_path, cap - 1, rel_candidates[i], exe_dir, filename);
-        out_path[cap - 1] = L'\0';
-        if (FileExistsW(out_path)) return true;
+    const wchar_t *families[] = {L"Microsoft YaHei UI"};
+    if (SUCCEEDED(builder->AddMapping(ranges, ARRAYSIZE(ranges), families, 1, nullptr, nullptr, nullptr, 1.0f)) &&
+        SUCCEEDED(builder->AddMappings(system.Get())) &&
+        SUCCEEDED(builder->CreateFontFallback(fallback.Put()))) {
+        fmt->SetFontFallback(fallback.Get());
     }
-
-    _snwprintf(out_path, cap - 1, L"ui\\fonts\\%ls", filename);
-    out_path[cap - 1] = L'\0';
-    if (FileExistsW(out_path)) return true;
-
-    _snwprintf(out_path, cap - 1, L"fonts\\%ls", filename);
-    out_path[cap - 1] = L'\0';
-    if (FileExistsW(out_path)) return true;
-
-    if (system_fallback && FileExistsW(system_fallback)) {
-        wcsncpy(out_path, system_fallback, cap - 1);
-        out_path[cap - 1] = L'\0';
-        return true;
-    }
-
-    out_path[0] = L'\0';
-    return false;
-}
-
-static bool EnsureDirectWriteResources() {
-    if (g_fonts.custom_collection && g_fonts.font_fallback) return true;
-
-    if (!g_fonts.factory5) {
-        if (FAILED(DWriteCreateFactory(
-                DWRITE_FACTORY_TYPE_SHARED,
-                __uuidof(IDWriteFactory5),
-                reinterpret_cast<IUnknown **>(g_fonts.factory5.Put())))) {
-            return false;
-        }
-    }
-
-    /* 1. Build private DirectWrite FontCollection containing Anthropic Serif Web + Noto Serif SC */
-    if (!g_fonts.custom_collection) {
-        ComPtr<IDWriteFontSetBuilder1> builder;
-        if (SUCCEEDED(g_fonts.factory5->CreateFontSetBuilder(builder.Put()))) {
-            bool added_any = false;
-            if (g_fonts.anthropic_path[0]) {
-                ComPtr<IDWriteFontFile> ff;
-                if (SUCCEEDED(g_fonts.factory5->CreateFontFileReference(g_fonts.anthropic_path, nullptr, ff.Put()))) {
-                    if (SUCCEEDED(builder->AddFontFile(ff.Get()))) {
-                        added_any = true;
-                    }
-                }
-            }
-            if (g_fonts.noto_path[0]) {
-                ComPtr<IDWriteFontFile> ff;
-                if (SUCCEEDED(g_fonts.factory5->CreateFontFileReference(g_fonts.noto_path, nullptr, ff.Put()))) {
-                    if (SUCCEEDED(builder->AddFontFile(ff.Get()))) {
-                        added_any = true;
-                    }
-                }
-            }
-            if (added_any) {
-                ComPtr<IDWriteFontSet> font_set;
-                if (SUCCEEDED(builder->CreateFontSet(font_set.Put()))) {
-                    g_fonts.factory5->CreateFontCollectionFromFontSet(font_set.Get(), g_fonts.custom_collection.Put());
-                }
-            }
-        }
-    }
-
-    /* 2. Build strict script-routed IDWriteFontFallback:
-     *    - Latin / ASCII / Arabic numerals / common symbols -> Anthropic Serif Web
-     *    - CJK Unified Ideographs & CJK punctuation         -> Noto Serif SC (思源宋体)
-     *    - System fallback for anything outside both ranges */
-    if (!g_fonts.font_fallback && g_fonts.custom_collection) {
-        ComPtr<IDWriteFontFallbackBuilder> fb_builder;
-        if (SUCCEEDED(g_fonts.factory5->CreateFontFallbackBuilder(fb_builder.Put()))) {
-            static const DWRITE_UNICODE_RANGE kLatinRanges[] = {
-                { 0x0000u, 0x024Fu }, /* Basic Latin, Latin-1 Supplement (incl. ·), Latin Extended */
-                { 0x2000u, 0x206Fu }  /* General Punctuation (—, …, ·, etc.) */
-            };
-            static const DWRITE_UNICODE_RANGE kCjkRanges[] = {
-                { 0x2E80u, 0x2FFFu }, /* CJK Radicals */
-                { 0x3000u, 0x303Fu }, /* CJK Symbols & Punctuation (「」) */
-                { 0x3400u, 0x4DBFu }, /* CJK Extension A */
-                { 0x4E00u, 0x9FFFu }, /* CJK Unified Ideographs */
-                { 0xF900u, 0xFAFFu }, /* CJK Compatibility Ideographs */
-                { 0xFF00u, 0xFFEFu }  /* Halfwidth & Fullwidth Forms */
-            };
-
-            const wchar_t *anthropic_fam[1] = { L"Anthropic Serif Web Text" };
-            const wchar_t *noto_fam[1]      = { L"Noto Serif SC" };
-
-            if (g_fonts.anthropic_path[0]) {
-                fb_builder->AddMapping(
-                    kLatinRanges, 2,
-                    anthropic_fam, 1,
-                    g_fonts.custom_collection.Get(),
-                    nullptr, nullptr, 1.0f
-                );
-            }
-            if (g_fonts.noto_path[0]) {
-                fb_builder->AddMapping(
-                    kCjkRanges, 6,
-                    noto_fam, 1,
-                    g_fonts.custom_collection.Get(),
-                    nullptr, nullptr, 1.0f
-                );
-            }
-
-            ComPtr<IDWriteFontFallback> sys_fb;
-            if (SUCCEEDED(g_fonts.factory5->GetSystemFontFallback(sys_fb.Put()))) {
-                fb_builder->AddMappings(sys_fb.Get());
-            }
-
-            fb_builder->CreateFontFallback(g_fonts.font_fallback.Put());
-        }
-    }
-
-    return g_fonts.custom_collection.Get() != nullptr;
-}
-
-bool FontsInit() {
-    if (g_fonts.initialized) return true;
-
-    LocateFontFile(L"AnthropicSerifWebText.ttf", nullptr, g_fonts.anthropic_path, MAX_PATH);
-    LocateFontFile(L"NotoSerifSC-VF.ttf", L"C:\\Windows\\Fonts\\NotoSerifSC-VF.ttf", g_fonts.noto_path, MAX_PATH);
-
-    if (g_fonts.anthropic_path[0]) {
-        g_fonts.loaded_anthropic_gdi = (AddFontResourceExW(g_fonts.anthropic_path, FR_PRIVATE, nullptr) > 0);
-    }
-    if (g_fonts.noto_path[0]) {
-        g_fonts.loaded_noto_gdi = (AddFontResourceExW(g_fonts.noto_path, FR_PRIVATE, nullptr) > 0);
-    }
-
-    EnsureDirectWriteResources();
-    g_fonts.initialized = true;
-    return true;
-}
-
-void FontsShutdown() {
-    g_fonts.font_fallback.Reset();
-    g_fonts.custom_collection.Reset();
-    g_fonts.factory5.Reset();
-
-    if (g_fonts.loaded_anthropic_gdi && g_fonts.anthropic_path[0]) {
-        RemoveFontResourceExW(g_fonts.anthropic_path, FR_PRIVATE, nullptr);
-        g_fonts.loaded_anthropic_gdi = false;
-    }
-    if (g_fonts.loaded_noto_gdi && g_fonts.noto_path[0]) {
-        RemoveFontResourceExW(g_fonts.noto_path, FR_PRIVATE, nullptr);
-        g_fonts.loaded_noto_gdi = false;
-    }
-    g_fonts.initialized = false;
 }
 
 bool CreateOctansTextFormat(
@@ -203,46 +58,12 @@ bool CreateOctansTextFormat(
     ComPtr<IDWriteTextFormat> &out
 ) {
     if (!dwrite) return false;
-    if (!g_fonts.initialized) FontsInit();
-    EnsureDirectWriteResources();
-
-    const wchar_t *primary = g_fonts.anthropic_path[0] ? L"Anthropic Serif Web Text" : L"Noto Serif SC";
-    IDWriteFontCollection *col = g_fonts.custom_collection.Get();
-
-    HRESULT hr = dwrite->CreateTextFormat(
-        primary,
-        col,
-        weight,
-        DWRITE_FONT_STYLE_NORMAL,
-        stretch,
-        font_size,
-        L"zh-CN",
-        out.Put()
-    );
-    if (FAILED(hr) || !out) {
-        hr = dwrite->CreateTextFormat(
-            L"Noto Serif SC",
-            nullptr,
-            weight,
-            DWRITE_FONT_STYLE_NORMAL,
-            stretch,
-            font_size,
-            L"zh-CN",
-            out.Put()
-        );
-        if (FAILED(hr) || !out) return false;
-    }
-
+    if (FAILED(dwrite->CreateTextFormat(LatinFamily(), nullptr, weight, DWRITE_FONT_STYLE_NORMAL,
+                                        stretch, font_size, L"zh-CN", out.Put()))) return false;
+    UseChineseFallback(dwrite, out.Get());
     out->SetTextAlignment(text_align);
     out->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     out->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-
-    if (g_fonts.font_fallback) {
-        ComPtr<IDWriteTextFormat1> fmt1;
-        if (SUCCEEDED(out->QueryInterface(__uuidof(IDWriteTextFormat1), fmt1.PutVoid()))) {
-            fmt1->SetFontFallback(g_fonts.font_fallback.Get());
-        }
-    }
 
     if (add_ellipsis) {
         DWRITE_TRIMMING trimming = {};
@@ -253,67 +74,6 @@ bool CreateOctansTextFormat(
         }
     }
     return true;
-}
-
-bool CreateOctansDigitFormat(
-    IDWriteFactory *dwrite,
-    DWRITE_FONT_WEIGHT weight,
-    float font_size,
-    ComPtr<IDWriteTextFormat> &out
-) {
-    if (!dwrite) return false;
-    if (!g_fonts.initialized) FontsInit();
-    EnsureDirectWriteResources();
-
-    const wchar_t *primary = g_fonts.anthropic_path[0] ? L"Anthropic Serif Web Text" : L"Noto Serif SC";
-    HRESULT hr = dwrite->CreateTextFormat(
-        primary,
-        g_fonts.custom_collection.Get(),
-        weight,
-        DWRITE_FONT_STYLE_NORMAL,
-        DWRITE_FONT_STRETCH_NORMAL,
-        font_size,
-        L"en-US",
-        out.Put()
-    );
-    if (FAILED(hr) || !out) return false;
-
-    out->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-    out->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-    out->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-
-    if (g_fonts.font_fallback) {
-        ComPtr<IDWriteTextFormat1> fmt1;
-        if (SUCCEEDED(out->QueryInterface(__uuidof(IDWriteTextFormat1), fmt1.PutVoid()))) {
-            fmt1->SetFontFallback(g_fonts.font_fallback.Get());
-        }
-    }
-    return true;
-}
-
-const wchar_t *GetEditControlFontFamily() {
-    if (!g_fonts.initialized) FontsInit();
-    return g_fonts.noto_path[0] ? L"Noto Serif SC" : L"Anthropic Serif Web Text";
-}
-
-const wchar_t *GetEditControlFontFamilyForText(const wchar_t *text) {
-    if (!g_fonts.initialized) FontsInit();
-    bool has_non_latin = false;
-    if (text) {
-        for (const wchar_t *p = text; *p; ++p) {
-            if (*p > 0x024Fu) {
-                has_non_latin = true;
-                break;
-            }
-        }
-    }
-    if (!has_non_latin && g_fonts.loaded_anthropic_gdi) {
-        return L"Anthropic Serif Web Text";
-    }
-    if (g_fonts.loaded_noto_gdi) {
-        return L"Noto Serif SC";
-    }
-    return g_fonts.loaded_anthropic_gdi ? L"Anthropic Serif Web Text" : L"Segoe UI";
 }
 
 } /* namespace octans_ui */

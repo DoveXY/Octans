@@ -367,32 +367,6 @@ static void DrawEarbudsGlyph(ID2D1Factory *factory, ID2D1RenderTarget *rt, ID2D1
     }
 }
 
-static void DrawStylusGlyph(ID2D1RenderTarget *rt, ID2D1Brush *brush, float cx, float cy, float s, bool compact) {
-    D2D1_MATRIX_3X2_F prev = {};
-    rt->GetTransform(&prev);
-    rt->SetTransform(MatrixRotation(40.0f, cx, cy));
-
-    float w = compact ? (s * 0.36f) : (s * 0.28f);
-    float h = s * 1.54f;
-    D2D1_RECT_F shaft = MakeRect(cx - w * 0.5f, cy - h * 0.48f, cx + w * 0.5f, cy + h * 0.30f);
-    rt->FillRoundedRectangle(MakeRoundedRect(shaft, w * 0.45f, w * 0.45f), brush);
-    rt->FillEllipse(MakeEllipse(cx, cy + h * 0.42f, w * 0.26f, w * 0.36f), brush);
-
-    rt->SetTransform(prev);
-}
-
-static void DrawSpeakerGlyph(ID2D1RenderTarget *rt, ID2D1Brush *brush, float cx, float cy, float s, bool compact) {
-    float w = s * 1.18f;
-    float h = s * 1.58f;
-    float stroke = compact ? (s * 0.22f) : (s * 0.145f);
-    if (stroke < 1.15f) stroke = 1.15f;
-
-    D2D1_RECT_F box = MakeRect(cx - w * 0.5f, cy - h * 0.5f, cx + w * 0.5f, cy + h * 0.5f);
-    rt->DrawRoundedRectangle(MakeRoundedRect(box, s * 0.24f, s * 0.24f), brush, stroke);
-    rt->FillEllipse(MakeEllipse(cx, cy - h * 0.22f, s * 0.14f, s * 0.14f), brush);
-    rt->DrawEllipse(MakeEllipse(cx, cy + h * 0.16f, s * 0.30f, s * 0.30f), brush, stroke * 0.9f);
-}
-
 static void DrawGenericDeviceGlyph(ID2D1RenderTarget *rt, ID2D1Brush *brush, float cx, float cy, float s, bool compact) {
     float w = s * 1.46f;
     float h = s * 0.92f;
@@ -439,12 +413,6 @@ void DrawDeviceGlyph(
         case OCTANS_DEV_GAMEPAD:
             DrawGamepadGlyph(factory, rt, brush, cx, cy, half_size, compact_tray);
             break;
-        case OCTANS_DEV_STYLUS:
-            DrawStylusGlyph(rt, brush, cx, cy, half_size, compact_tray);
-            break;
-        case OCTANS_DEV_SPEAKER:
-            DrawSpeakerGlyph(rt, brush, cx, cy, half_size, compact_tray);
-            break;
         case OCTANS_DEV_OTHER:
         case OCTANS_DEV_UNKNOWN:
         default:
@@ -454,7 +422,7 @@ void DrawDeviceGlyph(
 }
 
 /* ============================================================================
- * Scheme 2 (Nebula): Liquid Silhouette Fill (48x48 viewBox from UI Kit)
+ * Octans: Liquid Silhouette Fill (48x48 viewBox from UI Kit)
  * ============================================================================ */
 
 static bool BuildSolidSilhouette48(
@@ -531,31 +499,6 @@ static bool BuildSolidSilhouette48(
             out_geo->AddRef();
             return true;
         }
-        case OCTANS_DEV_SPEAKER: {
-            ComPtr<ID2D1RoundedRectangleGeometry> g;
-            if (!rrect(11.0f, 6.0f, 26.0f, 36.0f, 6.5f, g)) return false;
-            out_geo.Reset(g.Get());
-            out_geo->AddRef();
-            return true;
-        }
-        case OCTANS_DEV_STYLUS: {
-            /* Sleek diagonal stylus silhouette in 48x48 space */
-            ComPtr<ID2D1PathGeometry> pen;
-            if (FAILED(factory->CreatePathGeometry(pen.Put()))) return false;
-            ComPtr<ID2D1GeometrySink> sink;
-            if (FAILED(pen->Open(sink.Put()))) return false;
-            auto p = [&](float x, float y) { return MakePt(ox + x * u, oy + y * u); };
-            sink->BeginFigure(p(33.5f, 7.5f), D2D1_FIGURE_BEGIN_FILLED);
-            sink->AddLine(p(40.5f, 14.5f));
-            sink->AddLine(p(19.0f, 36.0f));
-            sink->AddLine(p(8.5f, 39.5f));
-            sink->AddLine(p(12.0f, 29.0f));
-            sink->EndFigure(D2D1_FIGURE_END_CLOSED);
-            sink->Close();
-            out_geo.Reset(pen.Get());
-            out_geo->AddRef();
-            return true;
-        }
         default: {
             /* Generic vertical battery capsule */
             ComPtr<ID2D1RoundedRectangleGeometry> body, cap;
@@ -615,6 +558,28 @@ static bool BuildLiquidWaveGeometry(
     sink->EndFigure(D2D1_FIGURE_END_CLOSED);
     sink->Close();
     return true;
+}
+
+void FitTraySilhouette(ID2D1Factory *factory, octans_device_kind_t kind,
+                       float &cx, float &cy, float &size) {
+    ComPtr<ID2D1Geometry> outline;
+    D2D1_RECT_F bounds = {};
+    if (!BuildSolidSilhouette48(factory, kind, 0, 0, 1, outline) ||
+        FAILED(outline->GetBounds(nullptr, &bounds))) return;
+
+    const float w = bounds.right - bounds.left;
+    const float h = bounds.bottom - bounds.top;
+    const float longest = fmaxf(w, h);
+    if (longest <= 0) return;
+
+    // About 14 pixels in a 16-pixel slot. Narrow silhouettes need slightly
+    // less padding to look as prominent as round application icons.
+    const float aspect = fminf(w, h) / longest;
+    const float fill = aspect < 0.8f ? 0.9375f : 0.875f;
+    const float unit = size * fill / longest;
+    cx += (24.0f - (bounds.left + bounds.right) * 0.5f) * unit;
+    cy += (24.0f - (bounds.top + bounds.bottom) * 0.5f) * unit;
+    size = 48.0f * unit;
 }
 
 void DrawLiquidSilhouetteGlyph(
@@ -759,53 +724,9 @@ void DrawLiquidSilhouetteGlyph(
             rt->FillEllipse(MakeEllipse(ox + 14.8f * u, oy + 14.6f * u, vx, vy), br.Get());
             rt->FillEllipse(MakeEllipse(ox + 33.2f * u, oy + 14.6f * u, vx, vy), br.Get());
         }
-    } else if (kind == OCTANS_DEV_SPEAKER) {
-        br->SetColor(mul_a(detail_col, 0.85f));
-        rt->FillEllipse(MakeEllipse(ox + 24.0f * u, oy + 15.0f * u, 3.0f * u, 3.0f * u), br.Get());
-        rt->DrawEllipse(MakeEllipse(ox + 24.0f * u, oy + 30.0f * u, 6.2f * u, 6.2f * u), br.Get(), ds * 0.85f);
+
     }
 }
-
-/* ============================================================================
- * Scheme 3 (Pulsar): 12-Segment Precision Radial Dial (-215 deg to +35 deg)
- * ============================================================================ */
-
-void DrawPrecisionDialArc(
-    ID2D1RenderTarget *rt,
-    ID2D1Brush *active_brush,
-    ID2D1Brush *track_brush,
-    ID2D1StrokeStyle *round_cap_style,
-    float cx, float cy,
-    float inner_r,
-    float outer_r,
-    float stroke_width,
-    float fraction
-) {
-    if (!rt || !active_brush || !track_brush) return;
-    static constexpr int kSegments = 12;
-    float f = ClampF(fraction, 0.0f, 1.0f);
-    int active = (f <= 0.005f) ? 0 : static_cast<int>(roundf(f * static_cast<float>(kSegments)));
-    if (f > 0.005f && active < 1) active = 1;
-    if (active > kSegments) active = kSegments;
-
-    for (int i = 0; i < kSegments; ++i) {
-        float deg = -215.0f + (static_cast<float>(i) * 250.0f) / static_cast<float>(kSegments - 1);
-        float rad = deg * (kPi / 180.0f);
-        float c = cosf(rad);
-        float s = sinf(rad);
-        rt->DrawLine(
-            MakePt(cx + inner_r * c, cy + inner_r * s),
-            MakePt(cx + outer_r * c, cy + outer_r * s),
-            (i < active) ? active_brush : track_brush,
-            stroke_width,
-            round_cap_style
-        );
-    }
-}
-
-/* ============================================================================
- * Scan Radar Icon & Bespoke Octans Celestial Starlight Scan Animation
- * ============================================================================ */
 
 void DrawScanRadarIcon(
     ID2D1Factory *factory,
@@ -1125,43 +1046,6 @@ void DrawLightningBolt(
     sink->Close();
 
     rt->FillGeometry(geo.Get(), brush);
-}
-
-void DrawPinIcon(
-    ID2D1Factory *factory,
-    ID2D1RenderTarget *rt,
-    ID2D1Brush *brush,
-    float cx, float cy,
-    float s,
-    bool filled
-) {
-    if (!factory || !rt || !brush) return;
-
-    D2D1_MATRIX_3X2_F prev = {};
-    rt->GetTransform(&prev);
-    rt->SetTransform(MatrixRotation(38.0f, cx, cy));
-
-    float stroke = 1.25f;
-    D2D1_RECT_F head = MakeRect(cx - s * 0.46f, cy - s * 0.80f, cx + s * 0.46f, cy - s * 0.46f);
-    if (filled) {
-        rt->FillRoundedRectangle(MakeRoundedRect(head, s * 0.16f, s * 0.16f), brush);
-    } else {
-        rt->DrawRoundedRectangle(MakeRoundedRect(head, s * 0.16f, s * 0.16f), brush, stroke);
-    }
-
-    D2D1_RECT_F flange = MakeRect(cx - s * 0.62f, cy - s * 0.08f, cx + s * 0.62f, cy + s * 0.18f);
-    if (filled) {
-        rt->FillRoundedRectangle(MakeRoundedRect(flange, s * 0.12f, s * 0.12f), brush);
-        D2D1_RECT_F neck = MakeRect(cx - s * 0.28f, cy - s * 0.50f, cx + s * 0.28f, cy - s * 0.04f);
-        rt->FillRectangle(neck, brush);
-    } else {
-        rt->DrawLine(MakePt(cx - s * 0.28f, cy - s * 0.46f), MakePt(cx - s * 0.34f, cy - s * 0.08f), brush, stroke);
-        rt->DrawLine(MakePt(cx + s * 0.28f, cy - s * 0.46f), MakePt(cx + s * 0.34f, cy - s * 0.08f), brush, stroke);
-        rt->DrawLine(MakePt(cx - s * 0.58f, cy - s * 0.02f), MakePt(cx + s * 0.58f, cy - s * 0.02f), brush, stroke);
-    }
-
-    rt->DrawLine(MakePt(cx, cy + s * 0.16f), MakePt(cx, cy + s * 0.85f), brush, stroke);
-    rt->SetTransform(prev);
 }
 
 void DrawRefreshIcon(

@@ -5,9 +5,11 @@
 
 #include "octans_core.h"
 #include "octans_ui_api.h"
+#include "../ui/tray_device.h"
 #include "../core/bluetooth.h"
 #include "../core/xinput.h"
 #include "../engine/family_request.h"
+#include "../engine/sony_h9.h"
 #include "../engine/frame.h"
 #include "../engine/hidpp.h"
 #include "../engine/merge.h"
@@ -35,6 +37,28 @@ static int g_tests_failed = 0;
         ++g_tests_failed; \
     } \
 } while (0)
+
+static void test_tray_lowest_battery(void) {
+    octans_device_view_t d[3] = {0};
+    ASSERT_EQ_INT(0, lowest_battery_index(NULL, 0));
+    d[0].battery_percent = -1;
+    d[1].power_state = OCTANS_PWR_OFFLINE;
+    d[2].battery_percent = 101;
+    ASSERT_EQ_INT(3, lowest_battery_index(d, 3));
+    d[0].battery_percent = 100;
+    d[2].battery_percent = 15;
+    d[2].power_state = OCTANS_PWR_CHARGING;
+    ASSERT_EQ_INT(2, lowest_battery_index(d, 3));
+    d[0].battery_percent = 15;
+    ASSERT_EQ_INT(0, lowest_battery_index(d, 3));
+    d[1].power_state = OCTANS_PWR_SLEEPING;
+    ASSERT_EQ_INT(1, lowest_battery_index(d, 3));
+    d[1].power_state = OCTANS_PWR_OFFLINE;
+    d[0].battery_percent = 18;
+    ASSERT_EQ_INT(2, lowest_battery_index(d, 3));
+    d[2].battery_percent = -1;
+    ASSERT_EQ_INT(0, lowest_battery_index(d, 3));
+}
 
 static void test_checksums_and_curves(void) {
     /* 1. Razer90 XOR bytes[2..87] */
@@ -5108,7 +5132,45 @@ static void test_v1232_fixes_and_adaptations(void) {
     ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
 }
 
+static void test_sony_h9(void) {
+    uint8_t link[] = {4,255,10,0,0x96,0xc3,0x12,1,0x10,1,0,0,0x7d};
+    ASSERT_EQ_INT(0, octans_h9_connected(link,sizeof(link)));
+    link[11]=1;
+    ASSERT_EQ_INT(-1, octans_h9_connected(link,sizeof(link)));
+    link[12]=0x7e;
+    ASSERT_EQ_INT(1, octans_h9_connected(link,sizeof(link)));
+    ASSERT_EQ_INT(-1, octans_h9_connected(link,sizeof(link)-1));
+    /* Captured on the 054C:0E53 receiver, with two unrelated leading bytes. */
+    uint8_t b[] = {9,8,4,255,11,0,0x96,0xc3,0x14,4,0x10,1,0,0,0x32,0xb4};
+    octans_proto_reading_t r;
+    ASSERT_EQ_INT(1, octans_h9_parse(b,sizeof(b),&r));
+    ASSERT_EQ_INT(50, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    ASSERT_EQ_INT(OCTANS_DEV_HEADSET, r.kind);
+    ASSERT_EQ_INT(1, r.is_estimated);
+    for (size_t n=0; n<sizeof(b); ++n) ASSERT_EQ_INT(0, octans_h9_parse(b,n,&r));
+    b[13]=1;
+    ASSERT_EQ_INT(0, octans_h9_parse(b,sizeof(b),&r));
+    b[15]++;
+    ASSERT_EQ_INT(1, octans_h9_parse(b,sizeof(b),&r));
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+    octans_merge_state_t m;
+    octans_device_view_t view;
+    octans_merge_init(&m);
+    octans_merge_apply(&m,&r,1,1000);
+    ASSERT_EQ_INT(1, octans_merge_export(&m,&view,1));
+    octans_merge_apply(&m,NULL,0,16000);
+    ASSERT_EQ_INT(0, octans_merge_export(&m,&view,1));
+    octans_merge_apply(&m,&r,1,31000);
+    ASSERT_EQ_INT(1, octans_merge_export(&m,&view,1));
+    b[14]=255;
+    b[15]=octans_crc_sum_range(b,6,14);
+    ASSERT_EQ_INT(0, octans_h9_parse(b,sizeof(b),&r));
+}
+
 int main(void) {
+    test_sony_h9();
+    test_tray_lowest_battery();
     test_checksums_and_curves();
     test_hidpp();
     test_razer_and_sinowealth();

@@ -1,3 +1,8 @@
+> **个人精简版**。以后按需手动对照上游设备代码。上次核对的是 [v1.2.32](https://github.com/s0ng1v/Octans/commit/91802d85af2bba5901012c262b9938e7e596f250)。
+> 正式版规则在 [engine/prototable.h](engine/prototable.h)，标记 OCTANS_FULL_TEST 的部分只供原版回归测试。保留雷柏和雷蛇鼠标、迈从和 VGN 键盘、SKN 所需的共享方案、手柄与通用协议。当前键盘依赖 3554:FA09。
+> [第一代 Sony INZONE H9](engine/sony_h9.c) 通过 054C:0E53 接收器的 USB 串口读取电量，按估算档位显示。已实测开机、充电、关机和重新连接。若 INZONE Hub 正在占用串口，请退出 Hub 后刷新。H9 II 使用不同协议。参考 [InZoneH9Tray](https://github.com/janit88/InZoneH9Tray) 和 [索尼电量说明](https://helpguide.sony.net/mdr/295960/v1/en/contents/TP1000670402.html)。
+> 在项目根目录运行 `.\build.ps1` 即可构建。下方为原项目介绍。
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/octans-wordmark-dark@2x.png">

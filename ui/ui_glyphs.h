@@ -40,16 +40,6 @@ void DrawLightningBolt(
     float half_height
 );
 
-/* Draw minimalist thumbtack/pin indicator for pinned tray device. */
-void DrawPinIcon(
-    ID2D1Factory *factory,
-    ID2D1RenderTarget *rt,
-    ID2D1Brush *brush,
-    float cx, float cy,
-    float half_size,
-    bool filled
-);
-
 /* Draw minimalist circular refresh arrow (rotatable via rotation_deg). */
 void DrawRefreshIcon(
     ID2D1Factory *factory,
@@ -61,20 +51,11 @@ void DrawRefreshIcon(
     float rotation_deg
 );
 
-/* Draw 12-segment precision radial dial (Scheme 3: Pulsar, -215 deg to +35 deg). */
-void DrawPrecisionDialArc(
-    ID2D1RenderTarget *rt,
-    ID2D1Brush *active_brush,
-    ID2D1Brush *track_brush,
-    ID2D1StrokeStyle *round_cap_style,
-    float cx, float cy,
-    float inner_r,
-    float outer_r,
-    float stroke_width,
-    float fraction
-);
+/* Fit the visible outline to a Windows small icon, ignoring artwork padding. */
+void FitTraySilhouette(ID2D1Factory *factory, octans_device_kind_t kind,
+                       float &cx, float &cy, float &size);
 
-/* Draw Scheme 1 (Octans, Default) translucent 3-stop gradient liquid-filled device silhouette
+/* Draw the Octans translucent 3-stop gradient liquid-filled device silhouette
  * (48x48 viewBox scaled to `size`). When wave_time_sec >= 0, renders gentle dual-layer flowing waves
  * (panel mode); when wave_time_sec < 0, renders a clean static vertical gradient (tray mode). */
 void DrawLiquidSilhouetteGlyph(

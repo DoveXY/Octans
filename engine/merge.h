@@ -30,16 +30,12 @@ typedef struct octans_saved_alias {
 
 typedef struct octans_merge_state {
     octans_device_slot_t slots[OCTANS_MAX_DEVICES];
-    char pinned_id[64];
     octans_saved_alias_t saved_aliases[OCTANS_MAX_DEVICES];
     size_t saved_alias_count;
 } octans_merge_state_t;
 
 /** Initialize merge state. */
 void octans_merge_init(octans_merge_state_t *m);
-
-/** Set/clear pinned device ID (shown first). */
-void octans_merge_set_pin(octans_merge_state_t *m, const char *device_id);
 
 /** Set user display alias for a device ID. */
 int octans_merge_set_alias(octans_merge_state_t *m, const char *device_id, const wchar_t *alias);

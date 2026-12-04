@@ -11,6 +11,7 @@
 #include "../core/hotplug.h"
 #include "../core/xinput.h"
 #include "family_request.h"
+#include "sony_h9.h"
 #include "hidpp.h"
 #include "merge.h"
 #include "prototable.h"
@@ -122,17 +123,6 @@ static void load_user_rules(octans_engine_t *eng) {
     }
 }
 
-static void load_persisted_pin(octans_engine_t *eng) {
-    wchar_t wpin[64];
-    wpin[0] = L'\0';
-    GetPrivateProfileStringW(L"General", L"PinnedDevice", L"", wpin, 64, eng->ini_path);
-    if (wpin[0]) {
-        char utf8[64];
-        octans_wide_to_utf8(wpin, utf8, sizeof(utf8));
-        octans_merge_set_pin(&eng->merge, utf8);
-    }
-}
-
 static void load_persisted_aliases(octans_engine_t *eng) {
     wchar_t sec[4096];
     DWORD n = GetPrivateProfileSectionW(L"Aliases", sec, 4096, eng->ini_path);
@@ -172,7 +162,6 @@ octans_engine_t *octans_engine_create(const octans_config_t *cfg) {
     if (eng->cfg.passive_listen_ms == 0) eng->cfg.passive_listen_ms = 250u;
     octans_merge_init(&eng->merge);
     init_ini_path(eng->ini_path, eng->devices_ini_path);
-    load_persisted_pin(eng);
     load_persisted_aliases(eng);
     load_user_rules(eng);
     eng->poll_mutex = CreateMutexW(NULL, FALSE, L"Local\\OctansHidPollMutex");
@@ -268,6 +257,22 @@ int octans_engine_poll(octans_engine_t *eng, int force_rescan) {
         }
     }
 
+    /* The H9 exposes several HID collections but only one serial battery port.
+       Respect explicit user rules and query once per existing poll cycle. */
+    for (size_t i = 0; i < eng->iface_count && rcount < 64; ++i) {
+        if (eng->ifaces[i].vid != 0x054c || eng->ifaces[i].pid != 0x0e53) continue;
+        int claimed = 0;
+        for (size_t j = i; j < eng->iface_count; ++j) {
+            if (eng->ifaces[j].vid == 0x054c && eng->ifaces[j].pid == 0x0e53) {
+                claimed |= group_hit[j];
+                group_hit[j] = 1;
+            }
+        }
+        if (!claimed && octans_h9_poll(&readings[rcount])) ++rcount;
+        break;
+    }
+
+#ifdef OCTANS_FULL_TEST
     /* Family 2: Logitech HID++ */
     rcount += octans_hidpp_poll_all(eng->ifaces, eng->iface_count, readings + rcount, 64u - rcount);
 
@@ -279,6 +284,8 @@ int octans_engine_poll(octans_engine_t *eng, int force_rescan) {
             group_hit[i] = 1;
         }
     }
+
+#endif
 
     /* Two-pass scan: exact-PID entries first across all interfaces so a sibling collection
      * never receives an unrelated wildcard probe before the device's real interface matches. */
@@ -574,20 +581,6 @@ static void ops_request_refresh(void *ctx) {
     if (eng) octans_engine_poll(eng, 1);
 }
 
-static int ops_set_pinned_device(void *ctx, const char *device_id) {
-    octans_engine_t *eng = (octans_engine_t *)ctx;
-    if (!eng) return -1;
-    octans_merge_set_pin(&eng->merge, device_id);
-    wchar_t wpin[64];
-    wpin[0] = L'\0';
-    if (device_id && device_id[0]) {
-        MultiByteToWideChar(CP_UTF8, 0, device_id, -1, wpin, 64);
-        wpin[63] = L'\0';
-    }
-    WritePrivateProfileStringW(L"General", L"PinnedDevice", wpin, eng->ini_path);
-    return 0;
-}
-
 /* Ensure config.ini uses UTF-16LE BOM so WritePrivateProfileStringW preserves Chinese aliases. */
 static void ensure_ini_utf16le(const wchar_t *path) {
     if (!path || !path[0]) return;
@@ -715,7 +708,6 @@ void octans_engine_bind_ui(octans_engine_t *eng, octans_backend_ops_t *out_ops) 
     (void)eng;
     if (!out_ops) return;
     out_ops->request_refresh = ops_request_refresh;
-    out_ops->set_pinned_device = ops_set_pinned_device;
     out_ops->set_device_alias = ops_set_device_alias;
     out_ops->set_autostart = ops_set_autostart;
     out_ops->get_autostart = ops_get_autostart;

@@ -85,8 +85,6 @@ $LibSources = @(
     "ui_glyphs.cpp",
     "ui_tray.cpp",
     "ui_rename_dlg.cpp",
-    "ui_updater.cpp",
-    "ui_about_dlg.cpp",
     "ui_menu.cpp",
     "ui_panel.cpp",
     "ui_api.cpp"
@@ -143,14 +141,6 @@ $SysLibs = @(
 Write-Host "  [LD] build/octans_ui_demo.exe"
 & $ClangExe @LinkFlags $DemoObj $LibOut @SysLibs -o $DemoExe
 if ($LASTEXITCODE -ne 0) { throw "Link failed for octans_ui_demo.exe" }
-
-# Stage lightweight private Anthropic Serif font beside executable for portable loading
-$SrcFont = Join-Path $UiDir "fonts\AnthropicSerifWebText.ttf"
-if (Test-Path $SrcFont) {
-    $OutFontDir = Join-Path $OutDir "fonts"
-    New-Item -ItemType Directory -Force -Path $OutFontDir | Out-Null
-    Copy-Item -Force $SrcFont (Join-Path $OutFontDir "AnthropicSerifWebText.ttf")
-}
 
 Write-Host ""
 Write-Host "[Octans UI] Build succeeded!" -ForegroundColor Green

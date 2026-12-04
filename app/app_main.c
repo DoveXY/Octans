@@ -49,8 +49,6 @@ typedef struct octans_app {
     volatile LONG want_reload_rules;
 
     SRWLOCK cmd_lock;
-    int has_pending_pin;
-    char pending_pin[64];
     pending_alias_cmd_t pending_aliases[4];
     size_t pending_alias_count;
 
@@ -147,22 +145,6 @@ static void ui_op_request_refresh(void *ctx) {
     if (app->wake_event) SetEvent(app->wake_event);
 }
 
-static int ui_op_set_pinned_device(void *ctx, const char *device_id) {
-    octans_app_t *app = (octans_app_t *)ctx;
-    if (!app) return -1;
-    AcquireSRWLockExclusive(&app->cmd_lock);
-    if (device_id && device_id[0]) {
-        strncpy(app->pending_pin, device_id, sizeof(app->pending_pin) - 1);
-        app->pending_pin[sizeof(app->pending_pin) - 1] = '\0';
-    } else {
-        app->pending_pin[0] = '\0';
-    }
-    app->has_pending_pin = 1;
-    ReleaseSRWLockExclusive(&app->cmd_lock);
-    if (app->wake_event) SetEvent(app->wake_event);
-    return 0;
-}
-
 static int ui_op_set_device_alias(void *ctx, const char *device_id, const wchar_t *alias) {
     octans_app_t *app = (octans_app_t *)ctx;
     if (!app || !device_id || !device_id[0]) return -1;
@@ -218,17 +200,10 @@ static void ui_op_request_quit(void *ctx) {
 }
 
 static void flush_pending_commands_on_worker(octans_app_t *app) {
-    int do_pin = 0;
-    char pin_id[64] = {0};
     pending_alias_cmd_t aliases[4];
     size_t alias_n = 0;
 
     AcquireSRWLockExclusive(&app->cmd_lock);
-    if (app->has_pending_pin) {
-        do_pin = 1;
-        strncpy(pin_id, app->pending_pin, sizeof(pin_id) - 1);
-        app->has_pending_pin = 0;
-    }
     if (app->pending_alias_count > 0) {
         alias_n = app->pending_alias_count;
         memcpy(aliases, app->pending_aliases, alias_n * sizeof(pending_alias_cmd_t));
@@ -236,9 +211,6 @@ static void flush_pending_commands_on_worker(octans_app_t *app) {
     }
     ReleaseSRWLockExclusive(&app->cmd_lock);
 
-    if (do_pin && app->backend_ops.set_pinned_device) {
-        app->backend_ops.set_pinned_device(app->eng, pin_id);
-    }
     for (size_t i = 0; i < alias_n; ++i) {
         if (app->backend_ops.set_device_alias) {
             app->backend_ops.set_device_alias(app->eng, aliases[i].id, aliases[i].alias);
@@ -398,7 +370,6 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE prev, PWSTR cmdline, int show) {
     octans_backend_ops_t ui_ops;
     memset(&ui_ops, 0, sizeof(ui_ops));
     ui_ops.request_refresh = ui_op_request_refresh;
-    ui_ops.set_pinned_device = ui_op_set_pinned_device;
     ui_ops.set_device_alias = ui_op_set_device_alias;
     ui_ops.set_autostart = ui_op_set_autostart;
     ui_ops.get_autostart = ui_op_get_autostart;
@@ -454,7 +425,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE prev, PWSTR cmdline, int show) {
             NULL, 0, backend_worker_proc, &g_app, 0, NULL);
     }
 
-    /* Manual launch opens the flyout panel (triggers Wordmark entrance animation);
+    /* Manual launch opens the flyout panel.
      * --silent (autostart) starts quietly in the system tray. */
     if (!g_app.silent_mode) {
         octans_ui_show_panel(-1, -1);

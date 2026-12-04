@@ -74,7 +74,7 @@ typedef struct octans_device_view {
 /** Callbacks provided by the backend for UI-initiated actions. */
 typedef struct octans_backend_ops {
     void (*request_refresh)(void *ctx);
-    int (*set_pinned_device)(void *ctx, const char *device_id);
+    int (*reserved)(void *, const char *); /* Preserve callback layout. Leave NULL. */
     int (*set_device_alias)(void *ctx, const char *device_id, const wchar_t *alias);
     int (*set_autostart)(void *ctx, int enabled);
     int (*get_autostart)(void *ctx);

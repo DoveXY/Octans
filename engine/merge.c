@@ -11,16 +11,6 @@ void octans_merge_init(octans_merge_state_t *m) {
     memset(m, 0, sizeof(*m));
 }
 
-void octans_merge_set_pin(octans_merge_state_t *m, const char *device_id) {
-    if (!m) return;
-    if (!device_id || !device_id[0]) {
-        m->pinned_id[0] = '\0';
-        return;
-    }
-    strncpy(m->pinned_id, device_id, sizeof(m->pinned_id) - 1);
-    m->pinned_id[sizeof(m->pinned_id) - 1] = '\0';
-}
-
 static const wchar_t *find_saved_alias(const octans_merge_state_t *m, const char *device_id) {
     if (!m || !device_id || !device_id[0]) return NULL;
     for (size_t i = 0; i < m->saved_alias_count && i < OCTANS_MAX_DEVICES; ++i) {
@@ -433,6 +423,11 @@ void octans_merge_apply(octans_merge_state_t *m,
     for (size_t i = 0; i < count; ++i) {
         const octans_proto_reading_t *r = &readings[i];
         if (!r->valid && !r->asleep && !r->offline) continue;
+#ifndef OCTANS_FULL_TEST
+        /* Keep upstream kind IDs stable and recognize excluded Bluetooth devices
+           so they cannot reappear as generic audio or unknown devices. */
+        if (r->kind == OCTANS_DEV_STYLUS || r->kind == OCTANS_DEV_SPEAKER) continue;
+#endif
 
         char key[64];
         compute_merge_key(r, key, sizeof(key));
@@ -581,18 +576,13 @@ size_t octans_merge_export(const octans_merge_state_t *m,
         }
     }
 
-    /* Simple insertion sort: pinned first, then name/id. */
+    /* Sort by name, then stable device ID. */
     for (size_t i = 1; i < n; ++i) {
         octans_device_view_t cur = tmp[i];
-        int cur_pin = (m->pinned_id[0] && strcmp(cur.id, m->pinned_id) == 0) ? 1 : 0;
         size_t j = i;
         while (j > 0) {
-            int prev_pin = (m->pinned_id[0] && strcmp(tmp[j - 1].id, m->pinned_id) == 0) ? 1 : 0;
-            if (prev_pin > cur_pin) break;
-            if (prev_pin == cur_pin) {
-                int cmp = _wcsicmp(tmp[j - 1].name, cur.name);
-                if (cmp < 0 || (cmp == 0 && strcmp(tmp[j - 1].id, cur.id) <= 0)) break;
-            }
+            int cmp = _wcsicmp(tmp[j - 1].name, cur.name);
+            if (cmp < 0 || (cmp == 0 && strcmp(tmp[j - 1].id, cur.id) <= 0)) break;
             tmp[j] = tmp[j - 1];
             --j;
         }

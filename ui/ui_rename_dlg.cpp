@@ -429,14 +429,14 @@ bool ShowRenameAliasDialog(
     st.font_edit = CreateFontW(
         -sc(14.5f), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
         DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-        CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_ROMAN,
-        GetEditControlFontFamily()
+        CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS,
+        L"Microsoft YaHei UI"
     );
     st.font_btn = CreateFontW(
         -sc(13.0f), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
         DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-        CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_ROMAN,
-        GetEditControlFontFamily()
+        CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS,
+        L"Microsoft YaHei UI"
     );
 
     st.edit = CreateWindowExW(

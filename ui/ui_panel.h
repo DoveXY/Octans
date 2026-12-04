@@ -20,11 +20,8 @@ bool PanelIsVisible();
 /* Update device list and smoothly animate battery ring transitions. */
 void PanelOnDevicesChanged(const octans_device_view_t *devices, size_t count);
 
-/* Update pinned device visual indicator immediately. */
-void PanelOnPinnedChanged();
-
-/* Update display style (Octans / Nebula / Pulsar) immediately. */
-void PanelOnStyleChanged();
+/* Repaint device cards after local settings change. */
+void PanelRefreshCards();
 
 /* Update scanning animation state immediately. */
 void PanelOnScanStateChanged();
@@ -32,11 +29,7 @@ void PanelOnScanStateChanged();
 /* Update light/dark theme and DWM backdrop immediately. */
 void PanelOnThemeChanged(bool is_dark);
 
-/* Refresh header/layout when background update availability changes. */
-void PanelOnUpdateStateChanged();
-
-/* Trigger header refresh icon spin animation & subtle completion feedback. */
-void PanelTriggerRefreshSpin();
+void PanelOnRefreshStarted();
 void PanelOnRefreshCompleted();
 
 HWND PanelGetHwnd();

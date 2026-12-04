@@ -5,15 +5,14 @@
 
 using namespace octans_ui;
 
-static constexpr size_t kMockPoolSize = 7;
+static constexpr size_t kMockPoolSize = 5;
 
 struct MockBackend {
     octans_device_view_t pool[kMockPoolSize] = {};
-    size_t active_count = 4; /* Cycles: 4 (主力全套) -> 7 (全品类7种) -> 2 -> 1 -> 0 -> 4 */
+    size_t active_count = 4; /* Cycles: 4 (主力全套) -> 5 -> 2 -> 1 -> 0 -> 4 */
     int autostart = 1;
     bool is_dark = true;
     bool sim_phase = false;
-    char pinned_id[64] = {};
 };
 
 static MockBackend g_mock;
@@ -24,10 +23,7 @@ static MockBackend g_mock;
  *   2. Keyboard : Keychron Q1 Pro    (Keychron 2.4G, 92%, charging)
  *   3. Headset  : HyperX Cloud III S (HyperX Gen3 2.4G, 16%, low battery alert)
  *   4. Gamepad  : Xbox Elite 2 手柄   (XInput/BT, ~64%, estimated)
- * Press 'C' to expand to 7 devices covering all Bluetooth / Standard HID fallback kinds:
- *   5. Earbuds  : AirPods Pro 2      (Bluetooth HFP/BLE, 85%, normal)
- *   6. Stylus   : Surface Slim Pen 2 (Standard HID 0x0D, 46%, sleeping)
- *   7. Speaker  : JBL Flip 6 音箱     (Bluetooth, offline) */
+ * Press 'C' to add the fifth card, Bluetooth earbuds. */
 static void FillMockDevices(MockBackend &m) {
     uint64_t now = GetTickCount64();
 
@@ -129,41 +125,6 @@ static void FillMockDevices(MockBackend &m) {
         d.updated_ms = now - 15000ULL;
     }
 
-    /* 6. 无线触控笔: Surface Slim Pen 2 (标准 HID 0x0D 通道, 休眠态) */
-    {
-        octans_device_view_t &d = m.pool[5];
-        d = {};
-        strncpy(d.id, "hid-surface-pen2", sizeof(d.id) - 1);
-        wcsncpy(d.name, L"Surface Slim Pen 2", 63);
-        wcsncpy(d.brand, L"Microsoft", 31);
-        d.kind = OCTANS_DEV_STYLUS;
-        d.conn = OCTANS_CONN_BLUETOOTH;
-        d.power_state = OCTANS_PWR_SLEEPING;
-        d.battery_percent = 46;
-        d.voltage_mv = 0;
-        d.signal_percent = -1;
-        d.is_low_battery = 0;
-        d.is_estimated = 0;
-        d.updated_ms = now - 120000ULL;
-    }
-
-    /* 7. 蓝牙音箱: JBL Flip 6 (系统蓝牙通道, 离线态) */
-    {
-        octans_device_view_t &d = m.pool[6];
-        d = {};
-        strncpy(d.id, "bt-jbl-flip6", sizeof(d.id) - 1);
-        wcsncpy(d.name, L"JBL Flip 6 \u97f3\u7bb1", 63);
-        wcsncpy(d.brand, L"JBL", 31);
-        d.kind = OCTANS_DEV_SPEAKER;
-        d.conn = OCTANS_CONN_BLUETOOTH;
-        d.power_state = OCTANS_PWR_OFFLINE;
-        d.battery_percent = -1;
-        d.voltage_mv = 0;
-        d.signal_percent = -1;
-        d.is_low_battery = 0;
-        d.is_estimated = 0;
-        d.updated_ms = now - 360000ULL;
-    }
 }
 
 static void PushMockSnapshot() {
@@ -177,17 +138,6 @@ static void MockRequestRefresh(void *ctx) {
         m->pool[i].updated_ms = now;
     }
     PushMockSnapshot();
-}
-
-static int MockSetPinnedDevice(void *ctx, const char *device_id) {
-    auto *m = static_cast<MockBackend *>(ctx);
-    if (device_id) {
-        strncpy(m->pinned_id, device_id, sizeof(m->pinned_id) - 1);
-        m->pinned_id[sizeof(m->pinned_id) - 1] = '\0';
-    } else {
-        m->pinned_id[0] = '\0';
-    }
-    return 0;
 }
 
 static int MockSetDeviceAlias(void *ctx, const char *device_id, const wchar_t *alias) {
@@ -277,8 +227,8 @@ static void DemoToggleTheme() {
 }
 
 static void DemoCycleCount() {
-    if (g_mock.active_count == 4) g_mock.active_count = 7;
-    else if (g_mock.active_count == 7) g_mock.active_count = 2;
+    if (g_mock.active_count == 4) g_mock.active_count = 5;
+    else if (g_mock.active_count == 5) g_mock.active_count = 2;
     else if (g_mock.active_count == 2) g_mock.active_count = 1;
     else if (g_mock.active_count == 1) g_mock.active_count = 0;
     else g_mock.active_count = 4;
@@ -302,11 +252,6 @@ static bool DemoHandleKey(WPARAM vk, void *ctx) {
     if (vk == 'T') { DemoToggleTheme();         return true; }
     if (vk == 'C') { DemoCycleCount();          return true; }
     if (vk == 'R') { ActionTriggerRefresh();    return true; }
-    if (vk == 'S') {
-        int next_i = (static_cast<int>(GetState().tray_style) + 1) % 3;
-        ActionToggleTrayStyle(static_cast<TrayStyle>(next_i));
-        return true;
-    }
     return false;
 }
 
@@ -327,7 +272,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR lpCmdLine, int) {
 
     octans_backend_ops_t ops = {};
     ops.request_refresh   = MockRequestRefresh;
-    ops.set_pinned_device = MockSetPinnedDevice;
     ops.set_device_alias  = MockSetDeviceAlias;
     ops.set_autostart     = MockSetAutostart;
     ops.get_autostart     = MockGetAutostart;
